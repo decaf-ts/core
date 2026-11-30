@@ -1390,7 +1390,15 @@ export async function populate<M extends Model, R extends Repo<M>>(
       operation === BulkCrudOperationKeys.READ_ALL;
     const cache = isRead ? {} : c.get("cacheForPopulate") || {};
     for (const proKeyValue of propKeyValues) {
-      cacheKey = getPopulateKey(model.constructor.name, propName, proKeyValue);
+      // Relation values are not always primary keys at this point: adapters
+      // that persist through an ORM (e.g. TypeORM `save`) return fully
+      // materialised related entities. Normalise to the related pk before
+      // consulting the cache or reading.
+      const value =
+        proKeyValue !== null && typeof proKeyValue === "object"
+          ? proKeyValue[Model.pk(proKeyValue)]
+          : proKeyValue;
+      cacheKey = getPopulateKey(model.constructor.name, propName, value);
       try {
         val = cache[cacheKey];
         if (!val) throw new Error("Not found in cache");
@@ -1404,7 +1412,7 @@ export async function populate<M extends Model, R extends Repo<M>>(
         if (!repo) throw new InternalError("Could not find repo");
         val = await repo
           .override((self as any)._overrides)
-          .read(proKeyValue, context);
+          .read(value, context);
       }
       results.push(val);
     }

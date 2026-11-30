@@ -1046,8 +1046,8 @@ describe("Composite Tasks Integration", () => {
     recordedEvents.length = 0;
   });
 
-  afterAll(() => {
-    engine?.stop();
+  afterAll(async () => {
+    await engine?.stop();
     if (unsubscribe) unsubscribe();
   });
 

@@ -27,12 +27,21 @@ describe("TaskEngine auto shutdown", () => {
     };
 
     const engine = new TaskEngine(config);
-    await engine.start();
-    expect(await engine.isRunning()).toBe(true);
+    try {
+      await engine.start();
+      expect(await engine.isRunning()).toBe(true);
 
-    await waitForAutoShutdown(engine);
+      await waitForAutoShutdown(engine);
 
-    expect(await engine.isRunning()).toBe(false);
+      expect(await engine.isRunning()).toBe(false);
+    } finally {
+      if (await engine.isRunning()) await engine.stop();
+      // running=false precedes completion of the loop and graceful-stop logs.
+      // Drain both before Jest restores this suite's console and adapter.
+      await (engine as unknown as { loopRun?: Promise<void> }).loopRun;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await adapter.shutdown();
+    }
   }, 2000);
 });
 

@@ -225,9 +225,20 @@ export class Dispatch<A extends Adapter<any, any, any, any>>
       return;
     }
 
+    // A close() (last observer leaving, adapter shutdown) supersedes the
+    // listening session. Capture it before the first await: `logCtx()` yields,
+    // and `Adapter.unObserve()` clears `adapter` synchronously in the meantime.
+    // Without this check the start resumes with no adapter, throws while
+    // proxying the CRUD methods and - because `initialized` was already set -
+    // leaves a dispatch that believes it is wired while events are dropped.
+    const generation = this.currentGeneration();
+
     const { log } = (
       await this.logCtx(args, PersistenceKeys.INITIALIZATION, true)
     ).for(this.initialize);
+
+    if (this.isSuperseded(generation) || !this.adapter) return;
+
     log.verbose(`Initializing ${this.adapter}'s event Dispatch`);
     this.initialized = true;
 

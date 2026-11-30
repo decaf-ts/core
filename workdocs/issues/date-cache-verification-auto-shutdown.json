@@ -1,0 +1,16 @@
+{
+  "id": "CORE-TASK-TEST-TEARDOWN",
+  "owner": "core",
+  "status": "resolved",
+  "discoveredDuring": "decorator-validation date optimization downstream verification",
+  "reproduction": "jest --watchman=false --runInBand; 758 assertions passed but process exited 1",
+  "evidence": "Cannot log after tests are done: TaskEngine<ram>.stop - Graceful shutdown completed before expiry. concluded 0 tasks",
+  "cause": "The auto-shutdown test ended before the loop settled. Atomic and composite integration suites also called engine.stop() without awaiting it, allowing graceful-stop logs after Jest teardown.",
+  "change": "Drain the auto-shutdown loop and adapter in finally; await engine.stop() in atomic/composite afterAll hooks and before the cancellation scenario. No production core behavior changes.",
+  "verification": {
+    "command": "jest --watchman=false --runInBand",
+    "passedTests": 758,
+    "failedTests": 0,
+    "processExitCode": 0
+  }
+}

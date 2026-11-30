@@ -406,8 +406,8 @@ describe("Task Engine", () => {
     ProgressiveTask.leaseSnapshots = [];
   });
 
-  afterAll(() => {
-    engine?.stop();
+  afterAll(async () => {
+    await engine?.stop();
     if (unsubscribe) unsubscribe();
   });
 
@@ -787,7 +787,7 @@ describe("Task Engine", () => {
   });
 
   it("cancels pending tasks and emits cancellation events", async () => {
-    engine.stop();
+    await engine.stop();
     const dates = createDates();
     const toSubmit = new TaskBuilder({
       classification: "simple-task",

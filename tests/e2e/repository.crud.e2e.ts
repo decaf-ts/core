@@ -213,7 +213,7 @@ describe("e2e Repository test", () => {
       const toUpdate = new Product(
         Object.assign({}, updated, {
           inventedName: "yet_test_name",
-          imageData: undefined,
+          imageData: null as any,
         })
       );
 

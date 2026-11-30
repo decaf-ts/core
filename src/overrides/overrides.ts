@@ -334,15 +334,9 @@ import { type Migration } from "../migrations/types";
 
   const extract = (model: M) =>
     Object.entries(model).reduce((accum: Record<string, any>, [key, val]) => {
-      let hasOneToOneRelation = false;
-      try {
-        const relations = Model.relations(constructor, key as keyof M);
-        if (relations.key === "relation.one-to-one") hasOneToOneRelation = true;
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      } catch (e: unknown) {
-        hasOneToOneRelation = false;
-      }
-      if (typeof val !== "undefined" || hasOneToOneRelation) accum[key] = val;
+      // `undefined` means "not provided": the current value is kept. Explicit
+      // `null` is handled below and clears the property.
+      if (typeof val !== "undefined") accum[key] = val;
       return accum;
     }, {});
 
@@ -350,8 +344,8 @@ import { type Migration } from "../migrations/types";
     Object.assign({}, extract(oldModel), extract(newModel))
   );
   // An explicit `null` in the new model clears the property (e.g. the task
-  // engine's `CLEARED`). The model constructor maps `null` to the property's
-  // default, which would silently keep the old value instead.
+  // engine's `CLEARED`). `fromModel` preserves nulls, and this loop keeps the
+  // value even if a custom model builder coerces it.
   for (const [key, val] of Object.entries(newModel)) {
     if (val === null) (merged as Record<string, any>)[key] = null;
   }

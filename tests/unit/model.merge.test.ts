@@ -42,7 +42,7 @@ describe("Model.merge", () => {
     expect(merged.country.locale).toEqual("es_ES");
   });
 
-  it("merges two instances when the one-to-one inner model is set to undefined", () => {
+  it("keeps the one-to-one inner model when the new model sets it to undefined", () => {
     const oldModel = new TestAddressModel({
       id: 1,
       street: "Old Street",
@@ -68,7 +68,9 @@ describe("Model.merge", () => {
     expect(merged).toBeInstanceOf(TestAddressModel);
     expect(merged.street).toEqual("Old Street");
     expect(merged.city).toEqual("Porto");
-    expect(merged.country).toBeUndefined();
+    // `undefined` means "not provided": the current relation is kept.
+    expect(merged.country).toBeDefined();
+    expect((merged.country as any)?.id).toEqual(1);
   });
 
   it("clears a property set to null in the new model, keeps undefined ones", () => {

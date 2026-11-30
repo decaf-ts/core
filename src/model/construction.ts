@@ -1359,7 +1359,12 @@ export async function populate<M extends Model, R extends Repo<M>>(
   if (!data.populate) return;
   const nested: any = model[key];
   const isArr = Array.isArray(nested);
-  if (typeof nested === "undefined" || (isArr && nested.length === 0)) return;
+  if (
+    nested === null ||
+    typeof nested === "undefined" ||
+    (isArr && nested.length === 0)
+  )
+    return;
 
   // eslint-disable-next-line @typescript-eslint/no-this-alias
   const self = this;
@@ -1423,18 +1428,23 @@ export async function cascadeDelete<M extends Model, R extends Repo<M>>(
   oldModel: M
 ): Promise<void> {
   if (data.cascade.update !== Cascade.CASCADE) return;
+  if (data.cascade.delete !== Cascade.CASCADE) return;
   if (!oldModel)
     throw new InternalError(
       "No way to compare old model. do you have updateValidation and mergeModels enabled?"
     );
 
   function reduceToPk(obj: any): any {
+    if (obj === null || typeof obj === "undefined") return obj;
     if (Array.isArray(obj)) return obj.map(reduceToPk);
     return typeof obj !== "object" ? obj : obj[Model.pk(obj)];
   }
 
-  const newVal = reduceToPk(model[key]);
+  let newVal = reduceToPk(model[key]);
   const oldVal = reduceToPk(oldModel[key]);
+  if (typeof newVal === "undefined") return;
+  // A cleared collection (`null`) is equivalent to an empty one.
+  if (newVal === null && Array.isArray(oldVal)) newVal = [];
   if (typeof oldVal === "undefined" || isEqual(newVal, oldVal)) {
     return;
   }
@@ -1450,7 +1460,7 @@ export async function cascadeDelete<M extends Model, R extends Repo<M>>(
     (v) => !(newToCompare as any[]).includes(v)
   );
   const repo = repositoryFromTypeMetadata(
-    model,
+    model[key] === null || typeof model[key] === "undefined" ? oldModel : model,
     key as keyof M,
     this.adapter.alias
   );

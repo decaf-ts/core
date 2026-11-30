@@ -177,7 +177,10 @@ describe("Model.merge", () => {
       OuterModel
     );
 
-    expect(merged.inner).toBeUndefined();
+    // `undefined` means "not provided": the current relation is kept.
+    expect(merged.inner).toBeDefined();
+    expect(merged.inner?.id).toBe(oldModel.inner?.id);
+    expect(merged.inner?.nested?.id).toBe(oldModel.inner?.nested?.id);
   });
 
   it("replaces the whole relation object when the new relation is defined", () => {
@@ -205,7 +208,7 @@ describe("Model.merge", () => {
     expect(merged.inner?.nested).toBeUndefined();
   });
 
-  it("clears the top-level relation when the updated model materializes it as undefined", () => {
+  it("clears the top-level relation when the updated model sets it to null", () => {
     const oldModel = buildOuter({
       inner: buildInner({
         nested: buildNested(),
@@ -217,12 +220,13 @@ describe("Model.merge", () => {
       buildOuter({
         id: oldModel.id,
         name: "outer-updated",
+        inner: null as any,
       }),
       OuterModel
     );
 
     expect(merged.name).toBe("outer-updated");
-    expect(merged.inner).toBeUndefined();
+    expect(merged.inner).toBeNull();
   });
 });
 
@@ -235,7 +239,7 @@ describe("one-to-one nested undefined updates", () => {
     outerRepository = new Repository(adapter, OuterModel);
   });
 
-  it("clears the nested one-to-one relation after updating it to undefined", async () => {
+  it("clears the nested one-to-one relation after updating it to null", async () => {
     const created = await outerRepository.create(
       new OuterModel({
         id: "outer-1",
@@ -262,7 +266,7 @@ describe("one-to-one nested undefined updates", () => {
       inner: new InnerModel({
         id: created.inner?.id,
         name: created.inner?.name ?? "inner",
-        nested: undefined,
+        nested: null as any,
       }),
     });
 

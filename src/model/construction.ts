@@ -1571,7 +1571,21 @@ export function repositoryFromTypeMetadata<M extends Model>(
     (t) => !commomTypes.includes(`${t.name}`.toLowerCase())
   );
 
-  const repo = Repository.forModel(constr, alias) as any;
+  if (!constr)
+    throw new InternalError(
+      `Unable to resolve the model constructor for property ${propertyKey as string}`
+    );
+
+  // Relation metadata can hold the *undecorated* class. Always go through the
+  // model registry so repositories are built with the `@model()`-wrapped
+  // constructor; otherwise `new this.class(model)` bypasses the model builder
+  // (e.g. `Model.fromModel`) and produces empty instances.
+  const registered =
+    typeof constr === "function"
+      ? (Model.get((constr as any).name) as Constructor<any> | undefined)
+      : undefined;
+
+  const repo = Repository.forModel(registered ?? constr, alias) as any;
 
   if (constr !== repo.class)
     throw new InternalError(

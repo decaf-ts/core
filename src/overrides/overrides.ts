@@ -1,5 +1,5 @@
 import { Constructor, Metadata } from "@decaf-ts/decoration";
-import { Model } from "@decaf-ts/decorator-validation";
+import { Model, ValidationKeys } from "@decaf-ts/decorator-validation";
 import { DBKeys, InternalError, OperationKeys } from "@decaf-ts/db-decorators";
 import { Adapter } from "../persistence/Adapter";
 
@@ -15,8 +15,7 @@ import { TasksKey } from "../tasks/constants";
 import { type Migration } from "../migrations/types";
 
 (Metadata as any).tasks = function tasks():
-  | Record<string, Constructor<TaskHandler<any, any>>>
-  | undefined {
+  Record<string, Constructor<TaskHandler<any, any>>> | undefined {
   return Metadata["innerGet"](Symbol.for(TasksKey));
 }.bind(Metadata);
 
@@ -332,6 +331,18 @@ import { type Migration } from "../migrations/types";
 ): M {
   constructor = constructor || (oldModel.constructor as Constructor<M>);
 
+  const isListRelation = (clazz: Constructor<M>, key: string): boolean => {
+    try {
+      return !!Metadata.get(
+        clazz,
+        Metadata.key(ValidationKeys.REFLECT, key, ValidationKeys.LIST)
+      );
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    } catch (e: unknown) {
+      return false;
+    }
+  };
+
   const extract = (model: M) =>
     Object.entries(model).reduce((accum: Record<string, any>, [key, val]) => {
       // `undefined` means "not provided": the current value is kept. Explicit
@@ -344,10 +355,13 @@ import { type Migration } from "../migrations/types";
     Object.assign({}, extract(oldModel), extract(newModel))
   );
   // An explicit `null` in the new model clears the property (e.g. the task
-  // engine's `CLEARED`). `fromModel` preserves nulls, and this loop keeps the
-  // value even if a custom model builder coerces it.
+  // engine's `CLEARED`). For a list relation, `null` is equivalent to `[]`:
+  // adapter backends cannot always persist `null` for a collection.
   for (const [key, val] of Object.entries(newModel)) {
-    if (val === null) (merged as Record<string, any>)[key] = null;
+    if (val !== null) continue;
+    (merged as Record<string, any>)[key] = isListRelation(constructor, key)
+      ? []
+      : null;
   }
   return merged;
 }.bind(Model);

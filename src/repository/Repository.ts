@@ -758,7 +758,7 @@ export class Repository<
       );
     let oldModel: M | undefined;
     if (ctx.get("applyUpdateValidation")) {
-      oldModel = await this.read(pk as string, ctx);
+      oldModel = await this.read(pk as any, ctx);
       if (ctx.get("mergeForUpdate"))
         model = Model.merge(oldModel, model, this.class);
     }
@@ -847,7 +847,7 @@ export class Repository<
     });
     let oldModels: M[] | undefined;
     if (ctx.get("applyUpdateValidation")) {
-      oldModels = await this.readAll(ids as string[], ctx);
+      oldModels = await this.readAll(ids as any[], ctx);
       if (ctx.get("mergeForUpdate"))
         models = models.map((m, i) =>
           Model.merge((oldModels as any)[i], m, this.class)
@@ -1849,6 +1849,14 @@ export class Repository<
     ...args: any[]
   ): R {
     let repo: R | Constructor<R> | undefined;
+    // `instance.constructor` (and some decoration metadata) exposes the
+    // *undecorated* class. Repositories must always hold the `@model()`-wrapped
+    // constructor, otherwise `new this.class(model)` skips the model builder
+    // (e.g. `Model.fromModel`) and produces empty instances.
+    if (typeof model === "function" && model.name) {
+      const registered = Model.get(model.name) as Constructor<M> | undefined;
+      if (registered) model = registered;
+    }
     const rawRegisteredFlavour = Metadata.registeredFlavour(model);
     const registeredFlavour =
       rawRegisteredFlavour && rawRegisteredFlavour !== DefaultFlavour

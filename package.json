@@ -200,13 +200,13 @@
     "@decaf-ts/decorator-validation": "$@decaf-ts/decorator-validation",
     "@decaf-ts/db-decorators": "$@decaf-ts/db-decorators",
     "open": "^11.0.4",
-    "glob": "^14.0.4",
+    "glob": "^14.0.7",
     "minimatch": "^11.0.5",
     "eslint": {
       "minimatch": "^11.0.5"
     },
     "dpdm": {
-      "glob": "^14.0.4",
+      "glob": "^14.0.7",
       "minimatch": "^11.0.5"
     },
     "typescript-eslint": {
@@ -214,7 +214,7 @@
     },
     "test-exclude": {
       ".": "^8.0.0",
-      "glob": "^14.0.4",
+      "glob": "^14.0.7",
       "minimatch": "^11.0.5"
     },
     "js-yaml": "^5.4.1"

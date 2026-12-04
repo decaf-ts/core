@@ -121,7 +121,7 @@ export class User extends Model {
 
 ## Complex Relations
 
-You can model complex relationships between your classes using `@oneToOne`, `@oneToMany`, and `@manyToOne`.
+You can model complex relationships between your classes using `@oneToOne`, `@oneToMany`, `@manyToOne`, and `@manyToMany`.
 
 ```typescript
 import { table, pk, oneToOne, oneToMany, manyToOne } from '@decaf-ts/core';
@@ -162,6 +162,77 @@ export class User extends Model {
   posts: Post[];
 }
 ```
+
+### Null vs undefined on single-relation update
+
+For `@oneToOne` and `@manyToOne`, an update distinguishes an explicit `null` from an omitted (`undefined`) relation:
+
+*   `null` removes the relation. Core leaves `null` on the model so the adapter clears the foreign key, and does not cascade a delete of the old related row unless the relation is `@oneToOne` with both `cascade.update` and `cascade.delete` set to `Cascade.CASCADE`. `@manyToOne` never deletes the old related row on update.
+*   `undefined` (the relation was omitted by a partial update) keeps the stored relation: core restores the value from the persisted model, writes it back so persistence does not drop it, and still runs the cascade update on the retained value when `cascade.update` is `Cascade.CASCADE`.
+*   An explicit primary key or model instance behaves as before: cascade update runs only when `cascade.update` is `Cascade.CASCADE`.
+
+Restoring an omitted relation needs the persisted model, which the repository loads when update validation/merge is enabled (the default). With both disabled, core cannot recover the stored value. An explicit `null` is persisted as-is, so an adapter or database that rejects `NULL` on a non-nullable foreign key surfaces its own error.
+
+### Many-to-Many Relations
+
+`@manyToMany` links two models through a junction table. It accepts the related model, `CascadeMetadata`, a `populate` flag, join-table options, and an optional foreign-key name, and defaults to `{ update: Cascade.CASCADE, delete: Cascade.NONE }`:
+
+```typescript
+import { table, pk, manyToMany, Cascade } from '@decaf-ts/core';
+import { model, Model } from '@decaf-ts/decorator-validation';
+import { Role } from './Role';
+
+@table('users')
+@model()
+export class User extends Model {
+  @pk()
+  id: string;
+
+  @manyToMany(() => Role, {
+    update: Cascade.CASCADE,
+    delete: Cascade.NONE,
+  })
+  roles: Role[];
+}
+```
+
+*   **Create** persists any model-valued entries, inserts the junction rows, and seeds the populate cache for each linked entry. Primitive entries are treated as existing primary keys.
+*   **Update** with `cascade.update = Cascade.CASCADE` (the default) syncs the junction table: additions are linked (model instances are persisted first), retained entries are left untouched, and entries removed from the relation have their junction rows deleted. Removed entries are also deleted from their own table only when `cascade.delete = Cascade.CASCADE`; with the default `Cascade.NONE` they are kept as standalone rows.
+*   **Delete** with `cascade.delete = Cascade.NONE` (the default) removes the owner's junction rows but keeps the related models and their populate-cache entries. With `cascade.delete = Cascade.CASCADE` it also deletes the related models, removes their junction rows, and evicts them from the populate cache.
+
+A bidirectional `@manyToMany` owns a separate junction table per side, and each side syncs only its own table.
+
+### Populate Cache and Relation Deletes
+
+Resolving a relation with `populate` stores the related model in the operation's `cacheForPopulate` context cache, keyed by parent model name, relation property, and related primary key (see the exported `getPopulateKey`). Create and update operations seed this cache for the related models they carry, so later `populate` calls in the same context can resolve without another read. `populate` on a `read` deliberately bypasses this cache and reads through the repository.
+
+Core keeps the cache coherent for parent-driven deletes, including the confirmed-deleted part of a failed bulk delete:
+
+*   The `@oneToOne`, `@oneToMany`, and `@manyToOne` delete handlers evict the deleted child instead of re-caching it. Eviction is batched, so deleting many children copies the populate cache once rather than once per removed child.
+*   The one-to-many delete handler removes all children with a single `deleteAll`. If that bulk delete fails part-way, it probes each requested id with a repository `read`: ids whose read throws `NotFoundError` are confirmed deleted and evicted in one batched pass, ids that still exist keep their cache entry, and the original delete error is rethrown. The one-to-one and many-to-one delete handlers remove a single id and evict that id directly, so they have no partial-batch case.
+*   A cascade delete triggered by an update (`cascade.update` and `cascade.delete` both `Cascade.CASCADE`) evicts every removed child primary key after `deleteAll` completes. If `deleteAll` fails part-way, only the ids confirmed deleted (a repository read now throws `NotFoundError`) are evicted; ids that still exist keep their cache entry, and the delete error is still rethrown.
+*   The `@manyToMany` update handler keeps retained entries in the populate cache, so a later same-context `populate` still resolves them from cache, and evicts every entry removed from the relation — whether or not `cascade.delete` also deletes the row.
+*   A `@manyToMany` parent delete with `cascade.delete = Cascade.CASCADE` removes the related models with a single `deleteAll`, unlinks their junction rows, and evicts and stashes the deleted ids for the delete operation's own AFTER `populate`. Without cascade delete the related models and their cache entries are kept and only the junction rows are removed. If `deleteAll` fails part-way, each requested id is re-read; ids whose read now throws `NotFoundError` are confirmed deleted and have their junction rows and cache entries removed in one batched pass, ids that still exist keep their cache entry, and the original delete error is rethrown.
+*   Children that are not deleted stay cached, and create/update seeding is unchanged.
+*   The deleted model is restored into the cache only long enough for the delete operation's own AFTER `populate` to resolve, then evicted again and cleared from the stash in a `finally`, so eviction still runs when that AFTER `populate` throws (for example under `breakOnHandlerError=true`). A deleted child therefore never remains a valid populate hit after the operation completes.
+
+Consumers that delete children directly, outside a parent update, can evict the corresponding entry with the exported helper:
+
+```typescript
+import { evictModelForPopulate } from '@decaf-ts/core';
+
+// context: the current operation Context
+// user: the parent model instance (or the parent model name, e.g. "User")
+// "posts": the relation property
+// postId: the primary key of the deleted child
+await evictModelForPopulate(context, user, 'posts', postId);
+```
+
+`evictModelForPopulate(context, parentModelOrName, propertyKey, pkValue)` removes the canonical populate-cache key (and the legacy `${key}:cache` alias) and re-accumulates `cacheForPopulate` on the supplied context.
+
+A direct child `delete`/`deleteAll` outside a parent update still cannot be invalidated generically, because `Repository.delete` only knows the child table and primary key, not the arbitrary reverse parent relation. In that case, call `evictModelForPopulate` with the known parent/relation, or read in a fresh context. Reads in a different context (for example, a new HTTP request) are unaffected because `populate` on `read` does not use `cacheForPopulate`.
+
+Deleting a `@manyToMany` member through the child's own repository has the same limitation: the child delete cannot discover its owning parent's junction table or cache key. Use `evictModelForPopulate` with the known parent/relation as above, or read in a fresh context.
 
 ## Extending the Adapter
 

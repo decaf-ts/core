@@ -37,6 +37,8 @@ import {
 } from "./types";
 import {
   manyToManyOnCreate,
+  manyToManyOnDelete,
+  manyToManyOnUpdate,
   manyToOneOnCreate,
   manyToOneOnDelete,
   manyToOneOnUpdate,
@@ -47,7 +49,7 @@ import {
   oneToOneOnCreate,
   oneToOneOnDelete,
   oneToOneOnUpdate,
-  populate as pop,
+  populateAndEvictDeletedForPopulate,
 } from "./construction";
 import { AuthorizationError } from "../utils/errors";
 import { ContextOf } from "../persistence/types";
@@ -430,7 +432,7 @@ export function getPkTypes(model: Constructor | (() => Constructor)) {
 
 /**
  * @description Defines a one-to-one relationship between models
- * @summary Decorator that establishes a one-to-one relationship between the current model and another model
+ * @summary Decorator that establishes a one-to-one relationship between the current model and another model. It also wires a combined AFTER delete handler that briefly restores deleted entries for the delete operation's own population and always evicts them from the populate cache, even when that population throws.
  * @template M - The related model type extending Model
  * @param {Constructor<M>} clazz - The constructor of the related model class
  * @param {CascadeMetadata} [cascadeOptions=DefaultCascade] - Options for cascading operations (create, update, delete)
@@ -484,7 +486,7 @@ export function oneToOne<M extends Model>(
       onUpdate(oneToOneOnUpdate, meta, { priority: 70 }),
       onDelete(oneToOneOnDelete, meta, { priority: 70 }),
       onUpdate(cascadeDelete, meta, { priority: 80 }),
-      afterAny(pop, meta, { priority: 70 }),
+      afterAny(populateAndEvictDeletedForPopulate, meta, { priority: 70 }),
     ];
     return apply(...decs);
   }
@@ -499,7 +501,7 @@ export function oneToOne<M extends Model>(
 
 /**
  * @description Defines a one-to-many relationship between models
- * @summary Decorator that establishes a one-to-many relationship between the current model and multiple instances of another model
+ * @summary Decorator that establishes a one-to-many relationship between the current model and multiple instances of another model. It also wires a combined AFTER delete handler that briefly restores deleted entries for the delete operation's own population and always evicts them from the populate cache, even when that population throws.
  * @template M - The related model type extending Model
  * @param {Constructor<M>} clazz - The constructor of the related model class
  * @param {CascadeMetadata} [cascadeOptions=DefaultCascade] - Options for cascading operations (create, update, delete)
@@ -557,7 +559,9 @@ export function oneToMany<M extends Model>(
       onUpdate(oneToManyOnUpdate, metadata, { priority: 70 }),
       onDelete(oneToManyOnDelete, metadata, { priority: 70 }),
       onUpdate(cascadeDelete, metadata, { priority: 80 }),
-      afterAny(pop, metadata, { priority: 70 }),
+      afterAny(populateAndEvictDeletedForPopulate, metadata, {
+        priority: 70,
+      }),
     ];
     return apply(...decs);
   }
@@ -572,7 +576,7 @@ export function oneToMany<M extends Model>(
 
 /**
  * @description Defines a many-to-one relationship between models
- * @summary Decorator that establishes a many-to-one relationship between multiple instances of the current model and another model
+ * @summary Decorator that establishes a many-to-one relationship between multiple instances of the current model and another model. It also wires a combined AFTER delete handler that briefly restores deleted entries for the delete operation's own population and always evicts them from the populate cache, even when that population throws.
  * @template M - The related model type extending Model
  * @param {Constructor<M>} clazz - The constructor of the related model class
  * @param {CascadeMetadata} [cascadeOptions=DefaultCascade] - Options for cascading operations (create, update, delete)
@@ -630,7 +634,7 @@ export function manyToOne<M extends Model>(
       onCreate(manyToOneOnCreate, metadata),
       onUpdate(manyToOneOnUpdate, metadata),
       onDelete(manyToOneOnDelete, metadata),
-      afterAny(pop, metadata),
+      afterAny(populateAndEvictDeletedForPopulate, metadata),
     ];
     return apply(...decs);
   }
@@ -644,14 +648,23 @@ export function manyToOne<M extends Model>(
 }
 
 /**
- * @description Defines a many-to-one relationship between models
- * @summary Decorator that establishes a many-to-one relationship between multiple instances of the current model and another model
+ * @description Defines a many-to-many relationship between models
+ * @summary Decorator that establishes a many-to-many relationship between the
+ * current model and multiple instances of another model through a generated
+ * junction table. It wires create, update and delete handlers that persist and
+ * synchronise the junction rows, cascade-delete removed entries when enabled,
+ * and seed, restore and evict the populate cache under the owner relation. A
+ * combined AFTER delete handler briefly restores deleted entries for the delete
+ * operation's own population and always evicts them from the populate cache,
+ * even when that population throws.
  * @template M - The related model type extending Model
  * @param {Constructor<M>} clazz - The constructor of the related model class
  * @param {CascadeMetadata} [cascadeOptions=DefaultCascade] - Options for cascading operations (create, update, delete)
  * @param {boolean} [populate=true] - If true, automatically populates the relationship when the model is retrieved
+ * @param {JoinTableOptions|JoinTableMultipleColumnsOptions} [joinTableOpts] - Optional junction table name and column options
+ * @param {string} [fk] - Optional explicit foreign-key property name for the relation
  * @return {Function} A decorator function that can be applied to a class property
- * @function manyToOne
+ * @function manyToMany
  * @category Property Decorators
  * @example
  * ```typescript
@@ -659,8 +672,8 @@ export function manyToOne<M extends Model>(
  *   @required()
  *   title!: string;
  *
- *   @manyToOne(Author)
- *   author!: string | Author;
+ *   @manyToMany(Author)
+ *   authors!: string[] | Author[];
  * }
  *
  * class Author extends BaseModel {
@@ -669,7 +682,25 @@ export function manyToOne<M extends Model>(
  * }
  * ```
  * @see oneToMany
- * @see oneToOne
+ * @see manyToOne
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant manyToMany
+ *   participant ModelMetadata
+ *   participant Handlers
+ *
+ *   Caller->>manyToMany: clazz, cascadeOptions, populate, joinTableOpts, fk
+ *   activate manyToMany
+ *   manyToMany->>manyToMany: build relation metadata
+ *   manyToMany->>ModelMetadata: relation, list, prop, type
+ *   manyToMany->>Handlers: onCreate manyToManyOnCreate
+ *   manyToMany->>Handlers: onUpdate manyToManyOnUpdate
+ *   manyToMany->>Handlers: onDelete manyToManyOnDelete
+ *   manyToMany->>Handlers: afterAny populateAndEvictDeletedForPopulate
+ *   manyToMany-->>Caller: property decorator
+ *   deactivate manyToMany
  */
 export function manyToMany<M extends Model>(
   clazz: Constructor<M> | (() => Constructor<M>),
@@ -701,9 +732,9 @@ export function manyToMany<M extends Model>(
       relation(key, metadata),
       list([clazz, ...pkTypes]),
       onCreate(manyToManyOnCreate, metadata),
-      onUpdate(oneToManyOnUpdate, metadata),
-      // onDelete(oneToManyOnDelete, metadata),
-      afterAny(pop, metadata),
+      onUpdate(manyToManyOnUpdate, metadata),
+      onDelete(manyToManyOnDelete, metadata),
+      afterAny(populateAndEvictDeletedForPopulate, metadata),
     ];
     return apply(...decs);
   }

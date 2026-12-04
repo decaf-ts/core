@@ -266,7 +266,26 @@ export async function oneToOneOnCreate<M extends Model, R extends Repo<M>>(
 
 /**
  * @description Handles one-to-one relationship updates
- * @summary Processes a one-to-one relationship when updating a model, either by referencing an existing model or updating the related model
+ * @summary Processes a one-to-one relationship when updating a model. The
+ * relation value follows an explicit null-vs-undefined contract:
+ *
+ * - `null` removes the relation. The null is left in place so the adapter
+ *   clears the foreign key on write. The previously linked row is deleted only
+ *   when the relation has both `cascade.update` and `cascade.delete` set to
+ *   `Cascade.CASCADE`; that unlink-and-delete step is performed by the
+ *   separate `cascadeDelete` update handler. With any other cascade
+ *   combination the old row and its populate-cache entry are retained.
+ * - `undefined` means the relation was omitted, typically by a partial update.
+ *   The stored value is read from `oldModel`, written back onto `model` so
+ *   persistence does not drop it, and the normal cascade-update path still
+ *   runs on the retained value when `cascade.update` is `Cascade.CASCADE`.
+ *   When `oldModel` is absent, or its stored value is `null`/`undefined`, the
+ *   handler is a no-op.
+ * - Any other value keeps the existing behaviour: a primitive primary key is
+ *   read from the related repository and cached, while a model instance is
+ *   created or updated and then cached. Both normalise `model[key]` to the
+ *   related primary key, and cascade update only runs when `cascade.update` is
+ *   `Cascade.CASCADE`.
  * @template M - The model type extending Model
  * @template R - The repository type extending Repo<M, F, C>
  * @template V - The relations metadata type extending RelationsMetadata
@@ -275,51 +294,76 @@ export async function oneToOneOnCreate<M extends Model, R extends Repo<M>>(
  * @param {R} this - The repository instance
  * @param {Context<F>} context - The context for the operation
  * @param {V} data - The relations metadata
- * @param key - The property key of the relationship
+ * @param {string} key - The property key of the relationship
  * @param {M} model - The model instance
+ * @param {M} [oldModel] - The persisted model used to recover an omitted (`undefined`) relation; when unavailable the stored value cannot be restored
  * @return {Promise<void>} A promise that resolves when the operation is complete
  * @function oneToOneOnUpdate
  * @memberOf module:core
  * @mermaid
  * sequenceDiagram
+ *   autonumber
  *   participant Caller
  *   participant oneToOneOnUpdate
+ *   participant oldModel
  *   participant repositoryFromTypeMetadata
  *   participant createOrUpdate
- *   participant findPrimaryKey
  *   participant cacheModelForPopulate
  *
- *   Caller->>oneToOneOnUpdate: this, context, data, key, model
- *   oneToOneOnUpdate->>oneToOneOnUpdate: check if propertyValue exists
- *   oneToOneOnUpdate->>oneToOneOnUpdate: check if cascade.update is CASCADE
- *
- *   alt propertyValue is not an object
- *     oneToOneOnUpdate->>repositoryFromTypeMetadata: model, key
- *     repositoryFromTypeMetadata-->>oneToOneOnUpdate: innerRepo
- *     oneToOneOnUpdate->>innerRepo: read(propertyValue)
- *     innerRepo-->>oneToOneOnUpdate: read
- *     oneToOneOnUpdate->>cacheModelForPopulate: context, model, key, propertyValue, read
- *     oneToOneOnUpdate->>oneToOneOnUpdate: set model[key] = propertyValue
- *   else propertyValue is an object
- *     oneToOneOnUpdate->>createOrUpdate: model[key], context
- *     createOrUpdate-->>oneToOneOnUpdate: updated
- *     oneToOneOnUpdate->>findPrimaryKey: updated
- *     findPrimaryKey-->>oneToOneOnUpdate: pk
- *     oneToOneOnUpdate->>cacheModelForPopulate: context, model, key, updated[pk], updated
- *     oneToOneOnUpdate->>oneToOneOnUpdate: set model[key] = updated[pk]
+ *   Caller->>oneToOneOnUpdate: this, context, data, key, model, oldModel?
+ *   activate oneToOneOnUpdate
+ *   alt model[key] is null
+ *     oneToOneOnUpdate-->>Caller: void - FK left null, cascadeDelete may remove the old row
+ *   else model[key] is undefined
+ *     oneToOneOnUpdate->>oldModel: read oldModel[key]
+ *     alt retained value is null or undefined
+ *       oneToOneOnUpdate-->>Caller: void - nothing to retain
+ *     else retained value exists
+ *       oneToOneOnUpdate->>oneToOneOnUpdate: write retained value back to model[key]
+ *     end
  *   end
- *
+ *   alt relation value is present and cascade.update is CASCADE
+ *     alt value is a primitive primary key
+ *       oneToOneOnUpdate->>repositoryFromTypeMetadata: resolve inner repository
+ *       repositoryFromTypeMetadata-->>oneToOneOnUpdate: innerRepo
+ *       oneToOneOnUpdate->>innerRepo: read(propertyValue, context)
+ *       innerRepo-->>oneToOneOnUpdate: related record
+ *       oneToOneOnUpdate->>cacheModelForPopulate: cache related record
+ *       oneToOneOnUpdate->>oneToOneOnUpdate: set model[key] = propertyValue
+ *     else value is a model instance
+ *       oneToOneOnUpdate->>createOrUpdate: createOrUpdate(value, context)
+ *       createOrUpdate-->>oneToOneOnUpdate: updated
+ *       oneToOneOnUpdate->>cacheModelForPopulate: cache updated under its primary key
+ *       oneToOneOnUpdate->>oneToOneOnUpdate: set model[key] = updated primary key
+ *     end
+ *   else cascade.update is not CASCADE
+ *     oneToOneOnUpdate->>oneToOneOnUpdate: keep relation value without cascading
+ *   end
  *   oneToOneOnUpdate-->>Caller: void
+ *   deactivate oneToOneOnUpdate
  */
 export async function oneToOneOnUpdate<M extends Model, R extends Repo<M>>(
   this: R,
   context: ContextOf<R>,
   data: RelationsMetadata,
   key: keyof M,
-  model: M
+  model: M,
+  oldModel?: M
 ): Promise<void> {
-  const propertyValue: any = model[key];
-  if (!propertyValue) return;
+  const rawValue: any = model[key];
+  // An explicit `null` removes the relation: leave the null in place so the
+  // FK is cleared on write. The separate cascadeDelete update handler removes
+  // the now-unlinked row only when the relation's delete cascade asks for it.
+  if (rawValue === null) return;
+  let propertyValue: any = rawValue;
+  if (typeof rawValue === "undefined") {
+    // An omitted relation means "keep what is stored". Fall back to the old
+    // model (partial updates disable the merge that would normally restore it)
+    // and write the retained value back so it is not dropped on persistence.
+    propertyValue = oldModel ? oldModel[key] : undefined;
+    if (typeof propertyValue === "undefined" || propertyValue === null) return;
+    (model as any)[key] = propertyValue;
+  }
   if (data.cascade.update !== Cascade.CASCADE) return;
 
   if (typeof propertyValue !== "object") {
@@ -337,7 +381,7 @@ export async function oneToOneOnUpdate<M extends Model, R extends Repo<M>>(
   }
 
   const updated = await createOrUpdate(
-    model[key] as M,
+    propertyValue as M,
     context,
     this.adapter.alias,
     undefined,
@@ -356,7 +400,7 @@ export async function oneToOneOnUpdate<M extends Model, R extends Repo<M>>(
 
 /**
  * @description Handles one-to-one relationship deletion
- * @summary Processes a one-to-one relationship when deleting a model, deleting the related model if cascade is enabled
+ * @summary Processes a one-to-one relationship when deleting a model, deleting the related model when cascade delete is enabled, then evicting its populate cache entry and stashing the deleted model for the rest of the delete operation.
  * @template M - The model type extending Model
  * @template R - The repository type extending Repo<M, F, C>
  * @template V - The relations metadata type extending RelationsMetadata
@@ -365,35 +409,36 @@ export async function oneToOneOnUpdate<M extends Model, R extends Repo<M>>(
  * @param {R} this - The repository instance
  * @param {Context<F>} context - The context for the operation
  * @param {V} data - The relations metadata
- * @param key - The property key of the relationship
+ * @param {string} key - The property key of the relationship
  * @param {M} model - The model instance
  * @return {Promise<void>} A promise that resolves when the operation is complete
  * @function oneToOneOnDelete
  * @memberOf module:core
  * @mermaid
  * sequenceDiagram
+ *   autonumber
  *   participant Caller
  *   participant oneToOneOnDelete
- *   participant repositoryFromTypeMetadata
- *   participant cacheModelForPopulate
+ *   participant innerRepo
+ *   participant evictAndStashModelsForPopulate
  *
  *   Caller->>oneToOneOnDelete: this, context, data, key, model
- *   oneToOneOnDelete->>oneToOneOnDelete: check if propertyValue exists
- *   oneToOneOnDelete->>oneToOneOnDelete: check if cascade.delete is CASCADE
- *
- *   oneToOneOnDelete->>repositoryFromTypeMetadata: model, key
- *   repositoryFromTypeMetadata-->>oneToOneOnDelete: innerRepo
- *
- *   alt propertyValue is not a Model instance
- *     oneToOneOnDelete->>innerRepo: delete(model[key], context)
- *     innerRepo-->>oneToOneOnDelete: deleted
- *   else propertyValue is a Model instance
- *     oneToOneOnDelete->>innerRepo: delete(model[key][innerRepo.pk], context)
- *     innerRepo-->>oneToOneOnDelete: deleted
+ *   activate oneToOneOnDelete
+ *   oneToOneOnDelete->>oneToOneOnDelete: resolve propertyValue, pkValue and innerRepo
+ *   alt propertyValue is a Model instance
+ *     oneToOneOnDelete->>innerRepo: delete(propertyValue[innerRepo.pk], context)
+ *   else propertyValue is a primary key
+ *     oneToOneOnDelete->>innerRepo: delete(propertyValue, context)
  *   end
- *
- *   oneToOneOnDelete->>cacheModelForPopulate: context, model, key, deleted[innerRepo.pk], deleted
+ *   activate innerRepo
+ *   innerRepo-->>oneToOneOnDelete: deleted
+ *   deactivate innerRepo
+ *   oneToOneOnDelete->>evictAndStashModelsForPopulate: context, model, key, [deletedPk], [deleted]
+ *   activate evictAndStashModelsForPopulate
+ *   evictAndStashModelsForPopulate-->>oneToOneOnDelete: void
+ *   deactivate evictAndStashModelsForPopulate
  *   oneToOneOnDelete-->>Caller: void
+ *   deactivate oneToOneOnDelete
  */
 export async function oneToOneOnDelete<M extends Model, R extends Repo<M>>(
   this: R,
@@ -410,20 +455,21 @@ export async function oneToOneOnDelete<M extends Model, R extends Repo<M>>(
     key,
     this.adapter.alias
   );
-  let deleted: M;
-  if (!(propertyValue instanceof Model))
-    deleted = await innerRepo.delete(model[key] as string, context);
-  else
-    deleted = await innerRepo.delete(
-      (model[key] as M)[innerRepo.pk as keyof M] as string,
-      context
-    );
-  await cacheModelForPopulate(
+  const pkValue = (propertyValue instanceof Model
+    ? (propertyValue as M)[innerRepo.pk as keyof M]
+    : propertyValue) as string | number;
+  const deleted: M = !(propertyValue instanceof Model)
+    ? await innerRepo.delete(propertyValue as string, context)
+    : await innerRepo.delete(pkValue, context);
+  const deletedPk = ((deleted as any)?.[innerRepo.pk] ?? pkValue) as
+    | string
+    | number;
+  await evictAndStashModelsForPopulate(
     context,
     model,
-    key,
-    deleted[innerRepo.pk] as string,
-    deleted
+    key as string,
+    [deletedPk],
+    [deleted]
   );
 }
 
@@ -438,7 +484,7 @@ export async function oneToOneOnDelete<M extends Model, R extends Repo<M>>(
  * @param {R} this - The repository instance
  * @param {Context<F>} context - The context for the operation
  * @param {V} data - The relations metadata
- * @param key - The property key of the relationship
+ * @param {string} key - The property key of the relationship
  * @param {M} model - The model instance
  * @return {Promise<void>} A promise that resolves when the operation is complete
  * @function oneToManyOnCreate
@@ -612,7 +658,7 @@ export async function oneToManyOnCreateUpdate<
  * @param {R} this - The repository instance
  * @param {Context<F>} context - The context for the operation
  * @param {V} data - The relations metadata
- * @param key - The property key of the relationship
+ * @param {string} key - The property key of the relationship
  * @param {M} model - The model instance
  * @return {Promise<void>} A promise that resolves when the operation is complete
  * @function oneToManyOnUpdate
@@ -654,7 +700,7 @@ export async function oneToManyOnUpdate<M extends Model, R extends Repo<M>>(
 
 /**
  * @description Handles one-to-many relationship deletion
- * @summary Processes a one-to-many relationship when deleting a model, deleting all related models if cascade delete is enabled
+ * @summary Processes a one-to-many relationship when deleting a model, deleting all related models when cascade delete is enabled, then evicting each populate cache entry and stashing the deleted models for the rest of the delete operation. If the bulk delete fails after removing part of the batch, each requested id is probed with a repository read and only the ids now returning `NotFoundError` are evicted before the original error is rethrown, so still-existing rows keep resolving from the populate cache.
  * @template M - The model type extending Model
  * @template R - The repository type extending Repo<M, F, C>
  * @template V - The relations metadata type extending RelationsMetadata
@@ -663,42 +709,50 @@ export async function oneToManyOnUpdate<M extends Model, R extends Repo<M>>(
  * @param {R} this - The repository instance
  * @param {Context<F>} context - The context for the operation
  * @param {V} data - The relations metadata
- * @param key - The property key of the relationship
+ * @param {string} key - The property key of the relationship
  * @param {M} model - The model instance
  * @return {Promise<void>} A promise that resolves when the operation is complete
  * @function oneToManyOnDelete
  * @memberOf module:core
  * @mermaid
  * sequenceDiagram
+ *   autonumber
  *   participant Caller
  *   participant oneToManyOnDelete
- *   participant Repository
- *   participant repositoryFromTypeMetadata
- *   participant cacheModelForPopulate
+ *   participant Repo
+ *   participant evictAndStashModelsForPopulate
+ *   participant evictModelsForPopulate
  *
  *   Caller->>oneToManyOnDelete: this, context, data, key, model
- *   oneToManyOnDelete->>oneToManyOnDelete: check if cascade.delete is CASCADE
- *   oneToManyOnDelete->>oneToManyOnDelete: check if values exists and has length
- *   oneToManyOnDelete->>oneToManyOnDelete: check if all elements have same type
- *
- *   alt isInstantiated (arrayType is "object")
- *     oneToManyOnDelete->>Repository: forModel(values[0])
- *     Repository-->>oneToManyOnDelete: repo
- *   else not instantiated
- *     oneToManyOnDelete->>repositoryFromTypeMetadata: model, key
- *     repositoryFromTypeMetadata-->>oneToManyOnDelete: repo
+ *   activate oneToManyOnDelete
+ *   oneToManyOnDelete->>oneToManyOnDelete: validate cascade, values and element types
+ *   oneToManyOnDelete->>oneToManyOnDelete: resolve repo and unique ids
+ *   oneToManyOnDelete->>Repo: deleteAll(ids, context)
+ *   activate Repo
+ *   alt deleteAll succeeds
+ *     Repo-->>oneToManyOnDelete: deleted
+ *     oneToManyOnDelete->>evictAndStashModelsForPopulate: context, model, key, ids, deleted
+ *     activate evictAndStashModelsForPopulate
+ *     evictAndStashModelsForPopulate-->>oneToManyOnDelete: void
+ *     deactivate evictAndStashModelsForPopulate
+ *   else deleteAll throws after removing part of the batch
+ *     Repo--x oneToManyOnDelete: error
+ *     loop for each requested id
+ *       oneToManyOnDelete->>Repo: read(id, context)
+ *       alt read throws NotFoundError
+ *         oneToManyOnDelete->>oneToManyOnDelete: id confirmed deleted
+ *       else read succeeds
+ *         oneToManyOnDelete->>oneToManyOnDelete: id still exists; keep cached
+ *       end
+ *     end
+ *     oneToManyOnDelete->>evictModelsForPopulate: context, model, key, confirmed deleted ids
+ *     evictModelsForPopulate-->>oneToManyOnDelete: void (one cache copy)
+ *     oneToManyOnDelete--x Caller: rethrow original delete error
  *   end
- *
- *   oneToManyOnDelete->>oneToManyOnDelete: create uniqueValues set
- *
- *   loop for each id in uniqueValues
- *     oneToManyOnDelete->>repo: delete(id, context)
- *     repo-->>oneToManyOnDelete: deleted
- *     oneToManyOnDelete->>cacheModelForPopulate: context, model, key, id, deleted
- *   end
- *
- *   oneToManyOnDelete->>oneToManyOnDelete: set model[key] = [...uniqueValues]
+ *   deactivate Repo
+ *   oneToManyOnDelete->>oneToManyOnDelete: set model[key] = ids
  *   oneToManyOnDelete-->>Caller: void
+ *   deactivate oneToManyOnDelete
  */
 export async function oneToManyOnDelete<M extends Model, R extends Repo<M>>(
   this: R,
@@ -738,25 +792,88 @@ export async function oneToManyOnDelete<M extends Model, R extends Repo<M>>(
     deleted = await repo.override(this._overrides).deleteAll(ids, context);
   } catch (e: unknown) {
     context.logger.error(`Failed to delete all records`, e);
+    // A bulk delete can fail after removing part of the batch. Evict only the
+    // ids we can confirm are gone so still-existing rows keep resolving.
+    const confirmedDeleted: Array<string | number> = [];
+    for (const id of ids) {
+      try {
+        await repo.override(this._overrides).read(id, context);
+      } catch (readError: unknown) {
+        if (readError instanceof NotFoundError) confirmedDeleted.push(id);
+      }
+    }
+    await evictModelsForPopulate(
+      context,
+      model,
+      key as string,
+      confirmedDeleted
+    );
     throw e;
   }
 
-  let del: any;
-  for (let i = 0; i < deleted.length; i++) {
-    del = deleted[i];
-    try {
-      await cacheModelForPopulate(context, model, key, ids[i], del);
-    } catch (e: unknown) {
-      context.logger.error(
-        `Failed to cache record ${ids[i]} with key ${key as string} and model ${JSON.stringify(model, undefined, 2)} `,
-        e
-      );
-      throw e;
-    }
-  }
+  await evictAndStashModelsForPopulate(
+    context,
+    model,
+    key as string,
+    ids,
+    deleted
+  );
   (model as any)[key] = ids;
 }
 
+/**
+ * @description Handles many-to-one relationship creation
+ * @summary Processes a many-to-one relationship when creating a model. A
+ * primitive value is read from the related repository and cached under the
+ * owner relation; a model value is created or updated first, then cached. The
+ * relation property is normalised to the related primary key.
+ *
+ * On create there is no stored relation to preserve or remove. An explicit
+ * `null` and an omitted (`undefined`) relation both mean "no related model", so
+ * the handler is a no-op and leaves the value as supplied - an explicit `null`
+ * stays `null` for the adapter to persist. No create-time cascade runs for
+ * either. Because the guard is a truthiness check, falsy primitive values
+ * (`0`, `""`, `false`) are also treated as absent.
+ * @template M - The owner model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance
+ * @param {ContextOf<R>} context - The context for the operation
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The relation property key
+ * @param {M} model - The owner model being created
+ * @return {Promise<void>} A promise that resolves when the relation has been linked
+ * @throws {InternalError} If the related model constructor cannot be resolved
+ * @function manyToOneOnCreate
+ * @memberOf module:core
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant manyToOneOnCreate
+ *   participant relatedRepo
+ *   participant createOrUpdate
+ *   participant cacheModelForPopulate
+ *
+ *   Caller->>manyToOneOnCreate: this, context, data, key, model
+ *   activate manyToOneOnCreate
+ *   alt relation value is null or undefined
+ *     manyToOneOnCreate-->>Caller: void - no linked model, value left as supplied
+ *   else relation value is a primitive primary key
+ *     manyToOneOnCreate->>manyToOneOnCreate: validate bidirectional relation
+ *     manyToOneOnCreate->>relatedRepo: read(propertyValue, context)
+ *     relatedRepo-->>manyToOneOnCreate: related record
+ *     manyToOneOnCreate->>cacheModelForPopulate: cache related record
+ *     manyToOneOnCreate->>manyToOneOnCreate: set model[key] = primary key
+ *   else relation value is a model instance
+ *     manyToOneOnCreate->>manyToOneOnCreate: validate bidirectional relation
+ *     manyToOneOnCreate->>createOrUpdate: createOrUpdate(value, context)
+ *     createOrUpdate-->>manyToOneOnCreate: record
+ *     manyToOneOnCreate->>cacheModelForPopulate: cache record under its primary key
+ *     manyToOneOnCreate->>manyToOneOnCreate: set model[key] = record primary key
+ *   end
+ *   manyToOneOnCreate-->>Caller: void
+ *   deactivate manyToOneOnCreate
+ */
 export async function manyToOneOnCreate<M extends Model, R extends Repo<M>>(
   this: R,
   context: ContextOf<R>,
@@ -811,6 +928,20 @@ export async function manyToOneOnCreate<M extends Model, R extends Repo<M>>(
   (model as any)[key] = record[pk];
 }
 
+/**
+ * @description Validates a bidirectional relation's populate flags
+ * @summary Resolves the inverse relation metadata and throws when both sides of
+ * a bidirectional relation request automatic population. Bidirectional populate
+ * would make each side fetch the other recursively, so one side must set
+ * `populate` to false. Returns true when the relation is valid.
+ * @template M - The model type extending Model
+ * @param {M} model - The model instance owning the relation
+ * @param {RelationsMetadata} data - The relations metadata to validate
+ * @return {boolean} True when the relation can proceed
+ * @throws {InternalError} If both sides of a bidirectional relation enable populate
+ * @function validBidirectionalRelation
+ * @memberOf module:core
+ */
 export function validBidirectionalRelation<M extends Model>(
   model: M,
   data: RelationsMetadata
@@ -847,13 +978,85 @@ export function validBidirectionalRelation<M extends Model>(
   return true;
 }
 
+/**
+ * @description Handles many-to-one relationship updates
+ * @summary Processes a many-to-one relationship when updating a model. The
+ * relation value follows an explicit null-vs-undefined contract:
+ *
+ * - `null` removes the relation. The null is left in place so the adapter
+ *   clears the foreign key on write. `@manyToOne` has no update-time cascade
+ *   delete, so the previously referenced row and its populate-cache entry are
+ *   retained.
+ * - `undefined` means the relation was omitted, typically by a partial update.
+ *   The stored value is read from `oldModel`, written back onto `model` so
+ *   persistence does not drop it, and cascade update still runs on the
+ *   retained value when `cascade.update` is `Cascade.CASCADE`. When `oldModel`
+ *   is absent, or its stored value is `null`/`undefined`, the handler is a
+ *   no-op.
+ * - Any other value keeps the existing behaviour: it is delegated to
+ *   `manyToOneOnCreate` only when `cascade.update` is `Cascade.CASCADE`;
+ *   otherwise the handler is a no-op.
+ * @template M - The owner model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance
+ * @param {ContextOf<R>} context - The context for the operation
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The relation property key
+ * @param {M} model - The owner model being updated
+ * @param {M} [oldModel] - The persisted model used to recover an omitted (`undefined`) relation; when unavailable the stored value cannot be restored
+ * @return {Promise<void>} A promise that resolves when the relation has been updated
+ * @function manyToOneOnUpdate
+ * @memberOf module:core
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant manyToOneOnUpdate
+ *   participant oldModel
+ *   participant manyToOneOnCreate
+ *
+ *   Caller->>manyToOneOnUpdate: this, context, data, key, model, oldModel?
+ *   activate manyToOneOnUpdate
+ *   alt model[key] is null
+ *     manyToOneOnUpdate-->>Caller: void - FK left null, old parent retained
+ *   else model[key] is undefined
+ *     manyToOneOnUpdate->>oldModel: read oldModel[key]
+ *     alt retained value is null or undefined
+ *       manyToOneOnUpdate-->>Caller: void - nothing to retain
+ *     else retained value exists
+ *       manyToOneOnUpdate->>manyToOneOnUpdate: write retained value back to model[key]
+ *     end
+ *   end
+ *   alt cascade.update is CASCADE
+ *     manyToOneOnUpdate->>manyToOneOnCreate: delegate link and cache seeding
+ *     manyToOneOnCreate-->>manyToOneOnUpdate: void
+ *   else cascade.update is not CASCADE
+ *     manyToOneOnUpdate->>manyToOneOnUpdate: no-op
+ *   end
+ *   manyToOneOnUpdate-->>Caller: void
+ *   deactivate manyToOneOnUpdate
+ */
 export async function manyToOneOnUpdate<M extends Model, R extends Repo<M>>(
   this: R,
   context: ContextOf<R>,
   data: RelationsMetadata,
   key: keyof M,
-  model: M
+  model: M,
+  oldModel?: M
 ): Promise<void> {
+  const rawValue: any = model[key];
+  // An explicit `null` removes the relation: leave the null in place so the
+  // FK is cleared on write. @manyToOne has no update-time cascadeDelete, so
+  // the previously referenced row is retained.
+  if (rawValue === null) return;
+  if (typeof rawValue === "undefined") {
+    // An omitted relation means "keep what is stored". Fall back to the old
+    // model (partial updates disable the merge that would normally restore it)
+    // and write the retained value back so it is not dropped on persistence.
+    const retained = oldModel ? oldModel[key] : undefined;
+    if (typeof retained === "undefined" || retained === null) return;
+    (model as any)[key] = retained;
+  }
   const { cascade } = data;
   if (cascade.update !== Cascade.CASCADE) return;
   return manyToOneOnCreate.apply(this as any, [
@@ -864,6 +1067,42 @@ export async function manyToOneOnUpdate<M extends Model, R extends Repo<M>>(
   ]);
 }
 
+/**
+ * @description Handles many-to-one relationship deletion
+ * @summary Deletes the referenced model when cascade delete is enabled, evicts its populate cache entry using the same context, and stashes the deleted model so the delete operation's population can still observe it.
+ * @template M - The model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance
+ * @param {ContextOf<R>} context - The context for the operation
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The property key of the relationship
+ * @param {M} model - The model instance whose relation is being deleted
+ * @return {Promise<void>} A promise that resolves when the operation is complete
+ * @function manyToOneOnDelete
+ * @memberOf module:core
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant manyToOneOnDelete
+ *   participant repo
+ *   participant evictAndStashModelsForPopulate
+ *
+ *   Caller->>manyToOneOnDelete: this, context, data, key, model
+ *   activate manyToOneOnDelete
+ *   manyToOneOnDelete->>manyToOneOnDelete: resolve value, repo and repoId
+ *   manyToOneOnDelete->>repo: delete(repoId, context)
+ *   activate repo
+ *   repo-->>manyToOneOnDelete: deleted
+ *   deactivate repo
+ *   manyToOneOnDelete->>evictAndStashModelsForPopulate: context, model, key, [repoId], [deleted]
+ *   activate evictAndStashModelsForPopulate
+ *   evictAndStashModelsForPopulate-->>manyToOneOnDelete: void
+ *   deactivate evictAndStashModelsForPopulate
+ *   manyToOneOnDelete->>manyToOneOnDelete: set model[key] = repoId
+ *   manyToOneOnDelete-->>Caller: void
+ *   deactivate manyToOneOnDelete
+ */
 export async function manyToOneOnDelete<M extends Model, R extends Repo<M>>(
   this: R,
   context: ContextOf<R>,
@@ -881,12 +1120,219 @@ export async function manyToOneOnDelete<M extends Model, R extends Repo<M>>(
 
   const repoId = isInstantiated ? value[repo["pk"] as string] : value;
 
-  const deleted = await repo.override(this._overrides).delete(repoId);
-  await cacheModelForPopulate(context, model, key, repoId, deleted);
+  const deleted = await repo.override(this._overrides).delete(repoId, context);
+  await evictAndStashModelsForPopulate(
+    context,
+    model,
+    key as string,
+    [repoId],
+    [deleted]
+  );
 
   (model as any)[key] = repoId;
 }
 
+/**
+ * @description Ensures a many-to-many owner has a primary key before junction
+ * rows are written
+ * @summary Reads the owner's primary-key property and, when it is still
+ * undefined, allocates the next value from the repository sequence and assigns
+ * it to the model. Junction rows need the owner key, so this must run before
+ * `getOrCreateJunctionModel` persists any links.
+ * @template M - The owner model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} repo - The repository that owns the initiated operation
+ * @param {M} modelA - The owner model whose primary key is required
+ * @param {ContextOf<R>} context - The context used to obtain the next sequence value
+ * @return {Promise<void>} A promise that resolves once the owner has a primary key
+ * @function ensureManyToManyOwnerPk
+ * @memberOf module:core
+ */
+async function ensureManyToManyOwnerPk<M extends Model, R extends Repo<M>>(
+  repo: R,
+  modelA: M,
+  context: ContextOf<R>
+): Promise<void> {
+  const modelPkName = Model.pk(modelA.constructor as ModelConstructor<M>);
+  if (typeof (modelA as any)[modelPkName] === "undefined") {
+    (modelA as any)[modelPkName] = await getNextId(repo, modelA, context);
+  }
+}
+
+/**
+ * @description Persists the supplied relation values and links them to the owner
+ * @summary Shared implementation behind `manyToManyOnCreate` and
+ * `manyToManyOnUpdate`. Primitive values are treated as existing related
+ * primary keys: they are read in bulk, cached under the owner relation, and
+ * linked in the junction table. Model values are created or updated first, then
+ * cached and linked. In both paths the owner primary key is ensured before the
+ * junction rows are inserted. The method returns the resolved related primary
+ * keys so callers can normalise `model[key]` to ids without re-deriving them.
+ * @template M - The owner model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} repo - The repository that owns the initiated operation
+ * @param {ContextOf<R>} context - The context for the operation
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The relation property key
+ * @param {M} modelA - The owner model receiving the relation
+ * @param {any[]} values - The relation values, either primary keys or model instances
+ * @return {Promise<Array<string|number|bigint>>} The resolved related primary keys
+ * @throws {InternalError} If the values do not all share the same runtime type
+ * @function linkManyToManyValues
+ * @memberOf module:core
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant linkManyToManyValues
+ *   participant relatedRepo
+ *   participant cacheModelForPopulate
+ *   participant ensureManyToManyOwnerPk
+ *   participant getOrCreateJunctionModel
+ *
+ *   Caller->>linkManyToManyValues: repo, context, data, key, modelA, values
+ *   activate linkManyToManyValues
+ *   linkManyToManyValues->>linkManyToManyValues: validate values share one type
+ *   linkManyToManyValues->>linkManyToManyValues: deduplicate values
+ *   alt primitive primary keys
+ *     linkManyToManyValues->>relatedRepo: readAll(unique ids, context)
+ *     relatedRepo-->>linkManyToManyValues: records
+ *     loop for each record
+ *       linkManyToManyValues->>cacheModelForPopulate: context, modelA, key, id, record
+ *     end
+ *     linkManyToManyValues->>ensureManyToManyOwnerPk: repo, modelA, context
+ *     ensureManyToManyOwnerPk-->>linkManyToManyValues: void
+ *     linkManyToManyValues->>getOrCreateJunctionModel: modelA, unique ids, context, data
+ *     getOrCreateJunctionModel-->>linkManyToManyValues: junction model
+ *     linkManyToManyValues-->>Caller: unique ids
+ *   else model instances
+ *     loop for each model value
+ *       linkManyToManyValues->>linkManyToManyValues: createOrUpdate(value)
+ *       linkManyToManyValues->>cacheModelForPopulate: context, modelA, key, record pk, record
+ *       linkManyToManyValues->>linkManyToManyValues: collect resolved pk
+ *     end
+ *     linkManyToManyValues->>ensureManyToManyOwnerPk: repo, modelA, context
+ *     ensureManyToManyOwnerPk-->>linkManyToManyValues: void
+ *     linkManyToManyValues->>getOrCreateJunctionModel: modelA, values, context, data
+ *     getOrCreateJunctionModel-->>linkManyToManyValues: junction model
+ *     linkManyToManyValues-->>Caller: resolved pks
+ *   end
+ *   deactivate linkManyToManyValues
+ */
+async function linkManyToManyValues<M extends Model, R extends Repo<M>>(
+  repo: R,
+  context: ContextOf<R>,
+  data: RelationsMetadata,
+  key: keyof M,
+  modelA: M,
+  values: any[]
+): Promise<Array<string | number | bigint>> {
+  if (!values || !values.length) return [];
+  const alias = (repo as any).adapter.alias;
+  const overrides = (repo as any)._overrides;
+  const log = context.logger.for(linkManyToManyValues);
+
+  const arrayType = typeof values[0];
+  if (!values.every((item: any) => typeof item === arrayType))
+    throw new InternalError(
+      `Invalid operation. All elements of property ${key as string} must match the same type.`
+    );
+  const uniqueValues = [...new Set(values)];
+
+  // Primitive values are existing related primary keys.
+  if (arrayType !== "object") {
+    const relatedRepo = repositoryFromTypeMetadata(modelA, key, alias);
+    const records = await relatedRepo
+      .override(overrides)
+      .readAll([...uniqueValues.values()], context);
+    for (let i = 0; i < records.length; i++) {
+      log.info(`FOUND MANY TO MANY VALUE: ${JSON.stringify(records[i])}`);
+      await cacheModelForPopulate(
+        context,
+        modelA,
+        key,
+        uniqueValues[i] as string | number,
+        records[i]
+      );
+    }
+    await ensureManyToManyOwnerPk(repo, modelA, context);
+    await getOrCreateJunctionModel.apply(repo as Repo<Model>, [
+      modelA,
+      [...uniqueValues] as any[],
+      log,
+      context,
+      data,
+    ]);
+    return [...uniqueValues] as Array<string | number | bigint>;
+  }
+
+  const pkName = Model.pk(values[0].constructor);
+  const result: Set<string | number | bigint> = new Set();
+  for (const propertyValue of values) {
+    log.info(
+      `Creating or updating many-to-many model: ${JSON.stringify(propertyValue)}`
+    );
+    const record = await createOrUpdate(
+      propertyValue,
+      context,
+      alias,
+      undefined,
+      overrides
+    );
+    log.info(`caching: ${JSON.stringify(record)} under ${record[pkName]}`);
+    await cacheModelForPopulate(context, modelA, key, record[pkName], record);
+    propertyValue.id = record.id;
+    result.add(record[pkName]);
+  }
+
+  await ensureManyToManyOwnerPk(repo, modelA, context);
+  const JunctionModel = await getOrCreateJunctionModel.apply(
+    repo as Repo<Model>,
+    [modelA, values as Model[], log, context, data]
+  );
+  log.info(`Junction model created: ${JunctionModel.name}`);
+
+  return [...result];
+}
+
+/**
+ * @description Handles many-to-many relationship creation
+ * @summary Processes a many-to-many relationship when creating a model. It
+ * validates the bidirectional wiring, delegates persistence, cache seeding and
+ * junction insertion to `linkManyToManyValues`, then normalises `model[key]` to
+ * the resolved related primary keys. An empty relation is a no-op.
+ * @template M - The owner model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance
+ * @param {ContextOf<R>} context - The context for the operation
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The relation property key
+ * @param {M} modelA - The owner model being created
+ * @return {Promise<void>} A promise that resolves when the relation has been linked
+ * @function manyToManyOnCreate
+ * @memberOf module:core
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant manyToManyOnCreate
+ *   participant linkManyToManyValues
+ *
+ *   Caller->>manyToManyOnCreate: this, context, data, key, modelA
+ *   activate manyToManyOnCreate
+ *   alt relation is empty
+ *     manyToManyOnCreate-->>Caller: void
+ *   else relation has values
+ *     manyToManyOnCreate->>manyToManyOnCreate: validate bidirectional relation
+ *     manyToManyOnCreate->>linkManyToManyValues: repo, context, data, key, modelA, values
+ *     activate linkManyToManyValues
+ *     linkManyToManyValues-->>manyToManyOnCreate: resolved ids
+ *     deactivate linkManyToManyValues
+ *     manyToManyOnCreate->>manyToManyOnCreate: set modelA[key] = ids
+ *     manyToManyOnCreate-->>Caller: void
+ *   end
+ *   deactivate manyToManyOnCreate
+ */
 export async function manyToManyOnCreate<M extends Model, R extends Repo<M>>(
   this: R,
   context: ContextOf<R>,
@@ -894,90 +1340,40 @@ export async function manyToManyOnCreate<M extends Model, R extends Repo<M>>(
   key: keyof M,
   modelA: M
 ): Promise<void> {
-  console.warn("DECORATOR manyToMany UNDER DEVELOPMENT");
   const propertyValues: any = modelA[key];
   if (!propertyValues || !propertyValues.length) return;
   if (!validBidirectionalRelation(modelA, data)) return;
 
-  const arrayType = typeof propertyValues[0];
-  if (!propertyValues.every((item: any) => typeof item === arrayType))
-    throw new InternalError(
-      `Invalid operation. All elements of property ${key as string} must match the same type.`
-    );
-  const log = context.logger.for(manyToManyOnCreate);
-  const uniqueValues = new Set([...propertyValues]);
-  // If it's a primitive value (ID), read the existing record
-  if (arrayType !== "object") {
-    const repo = repositoryFromTypeMetadata(modelA, key, this.adapter.alias);
-    const read = await repo
-      .override(this._overrides)
-      .readAll([...uniqueValues.values()], context);
-    for (let i = 0; i < read.length; i++) {
-      const model = read[i];
-      log.info(`FOUND MANY TO MANY VALUE: ${JSON.stringify(model)}`);
-      await cacheModelForPopulate(
-        context,
-        model,
-        key,
-        [...uniqueValues.values()][i],
-        read
-      );
-    }
-    // Create junction table entries
-    await getOrCreateJunctionModel.apply(this as Repo<Model>, [
-      modelA,
-      [...propertyValues] as any[],
-      log,
-      context,
-      data,
-    ]);
-
-    (modelA as any)[key] = [...uniqueValues];
-    log.info(`SET MANY TO MANY IDS: ${(modelA as any)[key]}`);
-    return;
-  }
-
-  const pkName = Model.pk(propertyValues[0].constructor);
-  const result: Set<string> = new Set();
-  for (const propertyValue of propertyValues) {
-    log.info(
-      `Creating or updating many-to-many model: ${JSON.stringify(propertyValue)}`
-    );
-    const record = await createOrUpdate(
-      propertyValue,
-      context,
-      this.adapter.alias,
-      undefined,
-      this._overrides
-    );
-    log.info(`caching: ${JSON.stringify(record)} under ${record[pkName]}`);
-    await cacheModelForPopulate(context, modelA, key, record[pkName], record);
-    log.info(
-      `Creating or updating many-to-many model: ${JSON.stringify(propertyValue)}`
-    );
-    propertyValue.id = record.id;
-    result.add(record[pkName]);
-  }
-
-  // Get or generate the ID for modelA before persisting junction records
-  const modelPkName = Model.pk(modelA.constructor as ModelConstructor<M>);
-  if (typeof modelA[modelPkName] === "undefined") {
-    const nextId = await getNextId(this, modelA, context);
-    (modelA as any)[modelPkName] = nextId;
-  }
-
-  // Create junction table entries
-  const JunctionModel = await getOrCreateJunctionModel.apply(
-    this as Repo<Model>,
-    [modelA, propertyValues as Model[], log, context, data]
+  const ids = await linkManyToManyValues(
+    this,
+    context,
+    data,
+    key,
+    modelA,
+    [...propertyValues]
   );
-
-  // This will require creating junction repository and storing the relationships
-  log.info(`Junction model created: ${JunctionModel.name}`);
-
-  (modelA as any)[key] = [...result];
+  (modelA as any)[key] = ids;
+  context.logger
+    .for(manyToManyOnCreate)
+    .info(`SET MANY TO MANY IDS: ${JSON.stringify(ids)}`);
 }
 
+/**
+ * @description Resolves the primary key to use for a many-to-many owner
+ * @summary Returns the model's existing primary key when it is already set;
+ * otherwise allocates the next value from the model's sequence through the
+ * adapter so the owner can be referenced from junction rows before it is
+ * persisted.
+ * @template M - The owner model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} repo - The repository that owns the initiated operation
+ * @param {M} modelA - The owner model that needs an identifier
+ * @param {ContextOf<R>} context - The context used to obtain the next sequence value
+ * @return {Promise<string|number|bigint>} The existing or newly allocated primary key
+ * @throws {InternalError} If the sequence cannot be instantiated
+ * @function getNextId
+ * @memberOf module:core
+ */
 async function getNextId<M extends Model, R extends Repo<M>>(
   repo: R,
   modelA: M,
@@ -1010,6 +1406,25 @@ async function getNextId<M extends Model, R extends Repo<M>>(
   }
 }
 
+/**
+ * @description Creates or updates the junction rows for a many-to-many link
+ * @summary Builds the dynamic junction model for the owner/related pair, maps
+ * each related value to its foreign-key content, and persists one junction
+ * record per related model through `createOrUpdate`. Model values contribute
+ * their primary keys; primitive values are used directly. The constructed
+ * junction model class is returned for callers that need its metadata.
+ * @template M - The owner model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance that owns the relation
+ * @param {Model} modelA - The owner model
+ * @param {Array<Model|any>} modelsB - The related models or their primary keys
+ * @param {any} log - The operation logger used for progress messages
+ * @param {ContextOf<R>} context - The context for the operation
+ * @param {RelationsMetadata} [metadata] - The relations metadata, including join-table options
+ * @return {Promise<Constructor<Model<false>>>} The constructed junction model constructor
+ * @function getOrCreateJunctionModel
+ * @memberOf module:core
+ */
 async function getOrCreateJunctionModel<M extends Model, R extends Repo<M>>(
   this: R,
   modelA: Model,
@@ -1024,7 +1439,6 @@ async function getOrCreateJunctionModel<M extends Model, R extends Repo<M>>(
     metadata
   );
 
-  const recordIds: any[] = [];
   for (const modelB of modelsB) {
     log.info(
       `Creating or updating many-to-many junction model: ${JSON.stringify(modelB)}`
@@ -1044,35 +1458,34 @@ async function getOrCreateJunctionModel<M extends Model, R extends Repo<M>>(
             ]
           : modelB,
     };
-    const record: any = await createOrUpdate(
+    await createOrUpdate(
       new JunctionModel(junctionRegister),
       context,
       this.adapter.alias,
       undefined,
       this._overrides
     );
-    if (record?.id) recordIds.push(record.id);
   }
-
-  if (recordIds.length === modelsB?.length) {
-    console.log(
-      `All junction records created successfully for table ${JunctionModel?.name}`
-    );
-    const repository = Repository.forModel<M, Repo<M>>(
-      JunctionModel as unknown as ModelConstructor<M>
-    );
-    const results = await repository
-      ?.override(this._overrides)
-      .readAll(recordIds);
-    console.log("results:", results);
-  } else
-    console.error(
-      `Some junction records failed to be created for table ${JunctionModel?.name}`
-    );
 
   return JunctionModel;
 }
 
+/**
+ * @description Builds the dynamic junction model for a many-to-many relation
+ * @summary Resolves both table names, derives the foreign-key property names,
+ * and constructs an anonymous `Model` subclass decorated with a generated
+ * primary key, the two required foreign keys, and `@model()`. The join-table
+ * name comes from the relation metadata when supplied, otherwise from the two
+ * table names. Every call builds a fresh class so differing relation pairs do
+ * not share metadata.
+ * @param {Model} modelA - The owner model instance
+ * @param {Model|any} modelB - The related model instance or its constructor
+ * @param {RelationsMetadata} [metadata] - The relations metadata, including join-table options
+ * @return {{fkA: string, fkB: string, JunctionModel: Constructor<Model<false>>}} The foreign-key names and junction model constructor
+ * @throws {InternalError} If either table name cannot be resolved
+ * @function getAndConstructJunctionTable
+ * @memberOf module:core
+ */
 export function getAndConstructJunctionTable(
   modelA: Model,
   modelB: Model | any,
@@ -1134,24 +1547,366 @@ export function getAndConstructJunctionTable(
   };
 }
 
+/**
+ * @description Resolves the related model constructor from relation metadata
+ * @summary Relation metadata stores either a concrete constructor or a thunk
+ * that returns one, which keeps cross-references lazy. This normalises both
+ * forms to a constructor so callers can inspect or instantiate the related
+ * model.
+ * @param {RelationsMetadata} data - The relations metadata to resolve
+ * @return {Constructor<any>} The related model constructor
+ * @function resolveRelationConstructor
+ * @memberOf module:core
+ */
+function resolveRelationConstructor(data: RelationsMetadata): Constructor<any> {
+  return typeof data.class === "function" && !data.class.name
+    ? (data.class as any)()
+    : (data.class as Constructor<any>);
+}
+
+/**
+ * @description Reduces a many-to-many relation entry to its primary-key value
+ * @summary Returns `undefined` for `null`/`undefined`, the entry's primary key
+ * when it is an object, and the entry itself when it is already a primitive.
+ * The update sync uses this to compare old and new relation membership without
+ * assuming either side is instantiated.
+ * @param {any} value - The relation entry, either a model or a primary key
+ * @return {string|number|bigint|undefined} The resolved primary key, or undefined when absent
+ * @function toManyToManyPkValue
+ * @memberOf module:core
+ */
+function toManyToManyPkValue(
+  value: any
+): string | number | bigint | undefined {
+  if (value === null || typeof value === "undefined") return undefined;
+  return value !== null && typeof value === "object"
+    ? (value[Model.pk(value) as any] as string | number | bigint)
+    : (value as string | number | bigint);
+}
+
+/**
+ * @description Removes the junction rows linking an owner to related models
+ * @summary Deletes the `many-to-many` join-table rows for the given owner,
+ * optionally restricted to a set of related primary keys. It is used by both the
+ * update sync (removed entries) and the delete handler (parent teardown) so the
+ * join table never keeps dangling links. Passing an empty `relatedPks` array is
+ * a no-op; omitting it removes every row owned by the parent.
+ * @template M - The owner model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} repo - The repository that owns the relation
+ * @param {ContextOf<R>} context - The context for the operation
+ * @param {M} modelA - The owner model whose junction rows are removed
+ * @param {any[]} [relatedValues] - The relation values used to resolve the junction model
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string|number|bigint} parentPk - The owner primary key the rows must reference
+ * @param {ReadonlyArray<string|number|bigint>} [relatedPks] - The related primary keys to unlink; omit to remove every row for the owner
+ * @return {Promise<void>} A promise that resolves once the matching junction rows are deleted
+ * @function unlinkManyToManyJunctions
+ * @memberOf module:core
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant unlinkManyToManyJunctions
+ *   participant junctionRepo
+ *
+ *   Caller->>unlinkManyToManyJunctions: repo, context, modelA, relatedValues, data, parentPk, relatedPks
+ *   activate unlinkManyToManyJunctions
+ *   alt empty relatedPks array
+ *     unlinkManyToManyJunctions-->>Caller: void (no-op)
+ *   else unlink requested
+ *     unlinkManyToManyJunctions->>unlinkManyToManyJunctions: build junction model and fk names
+ *     unlinkManyToManyJunctions->>junctionRepo: select where fkA = parentPk and fkB in relatedPks
+ *     junctionRepo-->>unlinkManyToManyJunctions: junction rows
+ *     alt no matching rows
+ *       unlinkManyToManyJunctions-->>Caller: void
+ *     else matching rows
+ *       unlinkManyToManyJunctions->>junctionRepo: deleteAll(junction primary keys, context)
+ *       junctionRepo-->>unlinkManyToManyJunctions: deleted
+ *       unlinkManyToManyJunctions-->>Caller: void
+ *     end
+ *   end
+ *   deactivate unlinkManyToManyJunctions
+ */
+async function unlinkManyToManyJunctions<M extends Model, R extends Repo<M>>(
+  repo: R,
+  context: ContextOf<R>,
+  modelA: M,
+  relatedValues: any[] | undefined,
+  data: RelationsMetadata,
+  parentPk: string | number | bigint,
+  relatedPks?: ReadonlyArray<string | number | bigint>
+): Promise<void> {
+  if (relatedPks && relatedPks.length === 0) return;
+  const { JunctionModel, fkA, fkB } = getAndConstructJunctionTable(
+    modelA,
+    relatedValues?.[0],
+    data
+  );
+  const junctionRepo: any = Repository.forModel(
+    JunctionModel as unknown as ModelConstructor<Model>,
+    (repo as any).adapter.alias
+  );
+  let condition = junctionRepo.attr(fkA).eq(parentPk);
+  if (relatedPks)
+    condition = condition.and(junctionRepo.attr(fkB).in([...relatedPks]));
+  const rows: any[] = await junctionRepo
+    .select()
+    .where(condition)
+    .execute(context);
+  if (!rows.length) return;
+  const junctionPk = Model.pk(JunctionModel as unknown as Constructor);
+  const ids = rows
+    .map((row) => row[junctionPk as any])
+    .filter((id) => id !== null && typeof id !== "undefined");
+  if (!ids.length) return;
+  await junctionRepo.override((repo as any)._overrides).deleteAll(ids, context);
+}
+
+/**
+ * @description Handles many-to-many relationship updates
+ * @summary Synchronises a many-to-many relation when a model is updated. It
+ * compares the old and new relation entries by primary key, links additions
+ * through `linkManyToManyValues`, unlinks removed entries from the junction
+ * table, and deletes removed related models when cascade delete is enabled.
+ * Removed ids are evicted from the populate cache in one batched pass; retained
+ * ids are left cached. If the bulk delete fails, only the ids confirmed deleted
+ * by a repository read are evicted before the original error is rethrown.
+ * Without cascade update the method is a no-op. When `model[key]` is
+ * `undefined` the relation was omitted by a partial update, so the method
+ * returns early without unlinking or cascade-deleting anything, mirroring
+ * `cascadeDelete` instead of treating the omission as an empty relation. An
+ * explicit `[]` clears on both the merged and unmerged paths; an explicit
+ * `null` clears only on the unmerged (`mergeForUpdate=false`) path, because the
+ * default merged path drops `null` in `Model.merge` and keeps the prior
+ * relation (fail-safe).
+ * @template M - The owner model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance
+ * @param {ContextOf<R>} context - The context for the operation
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The relation property key
+ * @param {M} model - The new model instance carrying the updated relation
+ * @param {M} [oldModel] - The persisted model used to detect removed entries
+ * @return {Promise<void>} A promise that resolves when the relation and cache are synchronised
+ * @function manyToManyOnUpdate
+ * @memberOf module:core
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant manyToManyOnUpdate
+ *   participant linkManyToManyValues
+ *   participant unlinkManyToManyJunctions
+ *   participant relatedRepo
+ *   participant evictModelsForPopulate
+ *
+ *   Caller->>manyToManyOnUpdate: this, context, data, key, model, oldModel
+ *   activate manyToManyOnUpdate
+ *   alt cascade update not enabled
+ *     manyToManyOnUpdate-->>Caller: void (no-op)
+ *   else cascade update enabled
+ *     manyToManyOnUpdate->>manyToManyOnUpdate: validate bidirectional relation
+ *     alt model[key] is undefined (relation omitted)
+ *       manyToManyOnUpdate-->>Caller: void (no-op; no unlink, no cascade delete)
+ *     else relation supplied (explicit values, [] or null)
+ *       manyToManyOnUpdate->>manyToManyOnUpdate: reduce old and new values to primary keys
+ *       manyToManyOnUpdate->>manyToManyOnUpdate: compute additions, retained and removals
+ *       manyToManyOnUpdate->>linkManyToManyValues: additions
+ *       linkManyToManyValues-->>manyToManyOnUpdate: addition ids
+ *       alt removals exist
+ *         manyToManyOnUpdate->>unlinkManyToManyJunctions: oldValues, parentPk, removal ids
+ *         unlinkManyToManyJunctions-->>manyToManyOnUpdate: void
+ *         alt cascade delete enabled
+ *           manyToManyOnUpdate->>relatedRepo: deleteAll(removal ids, context)
+ *           alt deleteAll succeeds
+ *             relatedRepo-->>manyToManyOnUpdate: deleted
+ *           else deleteAll throws after removing part of the batch
+ *             relatedRepo--x manyToManyOnUpdate: error
+ *             manyToManyOnUpdate->>relatedRepo: read each removal id
+ *             relatedRepo-->>manyToManyOnUpdate: NotFoundError confirms deletion
+ *             manyToManyOnUpdate->>evictModelsForPopulate: confirmed deleted ids
+ *             manyToManyOnUpdate--x Caller: rethrow original error
+ *           end
+ *         end
+ *         manyToManyOnUpdate->>evictModelsForPopulate: removal ids
+ *         evictModelsForPopulate-->>manyToManyOnUpdate: void (one cache copy)
+ *       end
+ *       manyToManyOnUpdate->>manyToManyOnUpdate: set model[key] = retained ids + addition ids
+ *       manyToManyOnUpdate-->>Caller: void
+ *     end
+ *   end
+ *   deactivate manyToManyOnUpdate
+ */
 export async function manyToManyOnUpdate<M extends Model, R extends Repo<M>>(
   this: R,
   context: ContextOf<R>,
   data: RelationsMetadata,
   key: keyof M,
-  model: M
+  model: M,
+  oldModel?: M
 ): Promise<void> {
-  console.warn("method not yet implemented");
   const { cascade } = data;
   if (cascade.update !== Cascade.CASCADE) return;
-  return manyToManyOnCreate.apply(this as any, [
+  if (!validBidirectionalRelation(model, data)) return;
+  // A partial update that omits the relation must not be treated as an empty
+  // relation; otherwise every old id is unlinked (and cascade-deleted). This
+  // mirrors `cascadeDelete`. An explicit `[]` still clears on both the merged
+  // and unmerged paths. An explicit `null` clears only on the unmerged
+  // (`mergeForUpdate=false`) path: with the default merged path `Model.merge`
+  // drops `null`, so the merged model keeps the prior relation (fail-safe).
+  if (typeof model[key] === "undefined") return;
+
+  const pkName = Model.pk(model.constructor as ModelConstructor<M>);
+  const newValues: any[] = (model[key] as any) || [];
+  const oldValues: any[] = (oldModel?.[key] as any) || [];
+
+  const newIds = newValues
+    .map(toManyToManyPkValue)
+    .filter((id): id is string | number | bigint => typeof id !== "undefined");
+  const oldIds = oldValues
+    .map(toManyToManyPkValue)
+    .filter((id): id is string | number | bigint => typeof id !== "undefined");
+
+  const newKeySet = new Set(newIds.map((id) => `${id}`));
+  const oldKeySet = new Set(oldIds.map((id) => `${id}`));
+
+  // Entries with no resolved primary key are new and must be persisted before
+  // they can be linked; entries present in both sides are retained untouched.
+  const additions = newValues.filter((value) => {
+    const id = toManyToManyPkValue(value);
+    return typeof id === "undefined" || !oldKeySet.has(`${id}`);
+  });
+  const retainedIds = newIds.filter((id) => oldKeySet.has(`${id}`));
+  const removalIds = oldIds.filter((id) => !newKeySet.has(`${id}`));
+
+  const additionIds = await linkManyToManyValues(
+    this,
     context,
     data,
-    key as keyof Model,
+    key,
     model,
-  ]);
+    additions
+  );
+
+  if (removalIds.length) {
+    const parentPk = (model as any)[pkName] as
+      | string
+      | number
+      | bigint
+      | undefined;
+    if (typeof parentPk !== "undefined" && parentPk !== null) {
+      // Junction rows are always cleaned up, even without cascade delete, so
+      // the join table never keeps a link for an entry removed from the
+      // relation.
+      await unlinkManyToManyJunctions(
+        this,
+        context,
+        model,
+        oldValues,
+        data,
+        parentPk,
+        removalIds
+      );
+    }
+
+    if (cascade.delete === Cascade.CASCADE) {
+      const relatedRepo = repositoryFromTypeMetadata(
+        model,
+        key,
+        this.adapter.alias
+      );
+      let deleteError: unknown;
+      try {
+        await relatedRepo
+          .override(this._overrides)
+          .deleteAll(removalIds as any, context);
+      } catch (e: unknown) {
+        deleteError = e;
+      }
+      if (deleteError) {
+        // A bulk delete can fail after removing part of the batch. Evict only
+        // the ids confirmed gone so still-existing rows keep resolving.
+        const confirmedDeleted: Array<string | number | bigint> = [];
+        for (const id of removalIds) {
+          try {
+            await relatedRepo
+              .override(this._overrides)
+              .read(id as any, context);
+          } catch (readError: unknown) {
+            if (readError instanceof NotFoundError) confirmedDeleted.push(id);
+          }
+        }
+        await evictModelsForPopulate(
+          context,
+          model,
+          key as string,
+          confirmedDeleted
+        );
+        throw deleteError;
+      }
+    }
+
+    // Removed entries must never be served from the same-context populate cache;
+    // retained entries are left untouched so they stay cache-served.
+    await evictModelsForPopulate(context, model, key as string, removalIds);
+  }
+
+  (model as any)[key] = [...new Set([...retainedIds, ...additionIds])];
 }
 
+/**
+ * @description Handles many-to-many relationship deletion
+ * @summary Handles the many-to-many delete contract. With cascade delete it removes every related model, unlinks and deletes their join-table rows, then evicts and stashes the deleted ids for the delete operation's own population. Without cascade delete it only removes the owner's join-table rows so no dangling links remain while the related models are retained. If the bulk delete fails after removing part of the batch, each requested id is probed with a repository read and only the ids now returning `NotFoundError` are unlinked and evicted before the original error is rethrown, so still-existing rows keep resolving from the populate cache.
+ * @template M - The model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance
+ * @param {ContextOf<R>} context - The context for the operation
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The property key of the relationship
+ * @param {M} model - The model instance whose relation is being deleted
+ * @return {Promise<void>} A promise that resolves when the operation is complete
+ * @function manyToManyOnDelete
+ * @memberOf module:core
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant manyToManyOnDelete
+ *   participant repo
+ *   participant evictModelsForPopulate
+ *
+ *   Caller->>manyToManyOnDelete: this, context, data, key, model
+ *   activate manyToManyOnDelete
+ *   manyToManyOnDelete->>manyToManyOnDelete: validate cascade, values and element types
+ *   manyToManyOnDelete->>manyToManyOnDelete: resolve repo and unique ids
+ *   manyToManyOnDelete->>repo: deleteAll(ids, context)
+ *   activate repo
+ *   alt deleteAll succeeds
+ *     repo-->>manyToManyOnDelete: deleted
+ *     manyToManyOnDelete->>evictModelsForPopulate: context, model, key, ids
+ *     activate evictModelsForPopulate
+ *     evictModelsForPopulate-->>manyToManyOnDelete: void (one cache copy)
+ *     deactivate evictModelsForPopulate
+ *   else deleteAll throws after removing part of the batch
+ *     repo--x manyToManyOnDelete: error
+ *     loop for each requested id
+ *       manyToManyOnDelete->>repo: read(id, context)
+ *       alt read throws NotFoundError
+ *         manyToManyOnDelete->>manyToManyOnDelete: id confirmed deleted
+ *       else read succeeds
+ *         manyToManyOnDelete->>manyToManyOnDelete: id still exists; keep cached
+ *       end
+ *     end
+ *     manyToManyOnDelete->>evictModelsForPopulate: context, model, key, confirmed deleted ids
+ *     evictModelsForPopulate-->>manyToManyOnDelete: void (one cache copy)
+ *     manyToManyOnDelete--x Caller: rethrow original delete error
+ *   end
+ *   deactivate repo
+ *   manyToManyOnDelete->>manyToManyOnDelete: set model[key] = ids
+ *   manyToManyOnDelete-->>Caller: void
+ *   deactivate manyToManyOnDelete
+ */
 export async function manyToManyOnDelete<M extends Model, R extends Repo<M>>(
   this: R,
   context: ContextOf<R>,
@@ -1159,10 +1914,46 @@ export async function manyToManyOnDelete<M extends Model, R extends Repo<M>>(
   key: keyof M,
   model: M
 ): Promise<void> {
-  console.warn("Method under development");
-  if (data.cascade.delete !== Cascade.CASCADE) return;
+  const { cascade } = data;
+  const pkName = Model.pk(model.constructor as ModelConstructor<M>);
+  const parentPk = (model as any)[pkName] as
+    | string
+    | number
+    | bigint
+    | undefined;
   const values = model[key] as any;
-  if (!values || !values.length) return;
+
+  // Without cascade delete the related models are retained, but the owner's
+  // join-table rows must still be removed so the relation is not left dangling.
+  if (cascade.delete !== Cascade.CASCADE) {
+    if (typeof parentPk !== "undefined" && parentPk !== null) {
+      await unlinkManyToManyJunctions(
+        this,
+        context,
+        model,
+        values,
+        data,
+        parentPk
+      );
+    }
+    return;
+  }
+
+  // No related values: still tear down any join rows owned by the parent.
+  if (!values || !values.length) {
+    if (typeof parentPk !== "undefined" && parentPk !== null) {
+      await unlinkManyToManyJunctions(
+        this,
+        context,
+        model,
+        [],
+        data,
+        parentPk
+      );
+    }
+    return;
+  }
+
   const arrayType = typeof values[0];
   const areAllSameType = values.every((item: any) => typeof item === arrayType);
   if (!areAllSameType)
@@ -1170,45 +1961,77 @@ export async function manyToManyOnDelete<M extends Model, R extends Repo<M>>(
       `Invalid operation. All elements of property ${key as string} must match the same type.`
     );
 
-  // Delete the values and the junction table entries
-  const clazz =
-    typeof data.class === "function" && !data.class.name
-      ? (data.class as any)()
-      : data.class;
-
+  const clazz = resolveRelationConstructor(data);
   const isInstantiated = arrayType === "object";
   const repo = isInstantiated
     ? Repository.forModel(clazz, this.adapter.alias)
     : repositoryFromTypeMetadata(model, key, this.adapter.alias);
 
-  const uniqueValues = new Set([
-    ...(isInstantiated
-      ? values.map((v: Record<string, any>) => v[repo["pk"] as string])
-      : values),
-  ]);
+  const ids = [
+    ...new Set(
+      (isInstantiated
+        ? values.map((v: Record<string, any>) => v[Model.pk(v as any) as any])
+        : values) as Array<string | number | bigint>
+    ),
+  ];
 
-  const ids = [...uniqueValues.values()];
-  let deleted: Model[];
+  let deleted: M[] = [];
+  let deleteError: unknown;
   try {
-    deleted = await repo.override(this._overrides).deleteAll(ids, context);
+    deleted = await repo.override(this._overrides).deleteAll(ids as any, context);
   } catch (e: unknown) {
-    context.logger.error(`Failed to delete all records`, e);
-    throw e;
+    deleteError = e;
   }
 
-  let del: any;
-  for (let i = 0; i < deleted.length; i++) {
-    del = deleted[i];
-    try {
-      await cacheModelForPopulate(context, model, key, ids[i], del);
-    } catch (e: unknown) {
-      context.logger.error(
-        `Failed to cache record ${ids[i]} with key ${key as string} and model ${JSON.stringify(model, undefined, 2)} `,
-        e
-      );
-      throw e;
+  if (deleteError) {
+    context.logger.error(`Failed to delete all records`, deleteError);
+    // A bulk delete can fail after removing part of the batch. Unlink and evict
+    // only the ids we can confirm are gone so still-existing rows keep
+    // resolving from the populate cache.
+    const confirmedDeleted: Array<string | number | bigint> = [];
+    for (const id of ids) {
+      try {
+        await repo.override(this._overrides).read(id as any, context);
+      } catch (readError: unknown) {
+        if (readError instanceof NotFoundError) confirmedDeleted.push(id);
+      }
     }
+    if (
+      confirmedDeleted.length &&
+      typeof parentPk !== "undefined" &&
+      parentPk !== null
+    ) {
+      await unlinkManyToManyJunctions(
+        this,
+        context,
+        model,
+        values,
+        data,
+        parentPk,
+        confirmedDeleted
+      );
+    }
+    await evictModelsForPopulate(
+      context,
+      model,
+      key as string,
+      confirmedDeleted
+    );
+    throw deleteError;
   }
+
+  // Cascade succeeded: remove every join row owned by the parent and stash the
+  // deleted models so the delete operation's own population can still see them.
+  if (typeof parentPk !== "undefined" && parentPk !== null) {
+    await unlinkManyToManyJunctions(this, context, model, values, data, parentPk);
+  }
+  await evictAndStashModelsForPopulate(
+    context,
+    model,
+    key as string,
+    ids as Array<string | number>,
+    deleted
+  );
   (model as any)[key] = ids;
 }
 
@@ -1231,6 +2054,340 @@ export function getPopulateKey(
     return [PersistenceKeys.POPULATE, tableName, fieldName, id].join(".");
   return [PersistenceKeys.POPULATE, tableName, id].join(".");
 }
+
+/**
+ * @description Evicts a cached related model from the populate cache
+ * @summary Removes the canonical populate cache entry (and the legacy `:cache` alias) for a parent relation so a later `populate` in the same context falls back to the repository instead of returning a stale value.
+ * @template F - The context flags type
+ * @param {Context<F>} context - The context holding the populate cache
+ * @param {Model | string} parentModelOrName - The parent model instance or its constructor name
+ * @param {string} propertyKey - The relation property key
+ * @param {string | number | bigint} pkValue - The primary key of the related model to evict
+ * @return {Promise<void>} A promise that resolves once the cache has been updated
+ * @function evictModelForPopulate
+ * @memberOf module:core
+ */
+export async function evictModelForPopulate<F extends AdapterFlags>(
+  context: Context<F>,
+  parentModelOrName: Model | string,
+  propertyKey: keyof Model | string,
+  pkValue: string | number | bigint
+): Promise<void> {
+  return evictModelsForPopulate(context, parentModelOrName, propertyKey, [
+    pkValue,
+  ]);
+}
+
+/**
+ * @description Evicts several cached related models from the populate cache in a single pass
+ * @summary Removes the canonical populate cache entry (and the legacy `:cache` alias) for many related ids using one cache copy and one `context.accumulate` call. Batched eviction keeps a large cascade delete O(N) instead of copying the whole populate cache once per removed id. Only the supplied ids are touched; unrelated and retained entries stay cached.
+ * @template F - The context flags type
+ * @param {Context<F>} context - The context holding the populate cache
+ * @param {Model | string} parentModelOrName - The parent model instance or its constructor name
+ * @param {string} propertyKey - The relation property key
+ * @param {ReadonlyArray<string | number | bigint>} pkValues - The primary keys of the related models to evict
+ * @return {Promise<void>} A promise that resolves once the cache has been updated
+ * @function evictModelsForPopulate
+ * @memberOf module:core
+ */
+async function evictModelsForPopulate<F extends AdapterFlags>(
+  context: Context<F>,
+  parentModelOrName: Model | string,
+  propertyKey: keyof Model | string,
+  pkValues: ReadonlyArray<string | number | bigint>
+): Promise<void> {
+  if (!pkValues.length) return;
+  const parentName =
+    typeof parentModelOrName === "string"
+      ? parentModelOrName
+      : parentModelOrName.constructor.name;
+  const log = context.logger.for(evictModelsForPopulate);
+  const cache = {
+    ...((context.getOrUndefined("cacheForPopulate" as any) || {}) as Record<
+      string,
+      any
+    >),
+  };
+  for (const pkValue of pkValues) {
+    const cacheKey = getPopulateKey(
+      parentName,
+      propertyKey as string,
+      pkValue as string | number
+    );
+    delete cache[cacheKey];
+    delete cache[`${cacheKey}:cache`];
+    log.debug(`evicted populate cache key ${cacheKey}`);
+  }
+  await context.accumulate({ cacheForPopulate: cache } as any);
+}
+
+/**
+ * @description Context key holding populate entries removed during a cascade delete.
+ * @summary Deleted related models are stashed here after eviction so the delete
+ * operation's AFTER populate can still resolve them, and are removed once the
+ * delete suffix finishes.
+ * @const POPULATE_DELETED_CACHE
+ * @memberOf module:core
+ */
+const POPULATE_DELETED_CACHE = "populateDeletedCache";
+
+/**
+ * @description Reads the deleted-populate stash from a context
+ * @summary Returns a shallow copy of the context entry populated by `evictAndStashModelsForPopulate`, so callers can mutate the stash without altering the accumulated value in place.
+ * @template F - The context flags type
+ * @param {Context<F>} context - The context holding the stash
+ * @return {Record<string, any>} A copy of the stashed populate entries
+ * @function getDeletedPopulateCache
+ * @memberOf module:core
+ */
+function getDeletedPopulateCache<F extends AdapterFlags>(
+  context: Context<F>
+): Record<string, any> {
+  return {
+    ...((context.getOrUndefined(POPULATE_DELETED_CACHE as any) || {}) as Record<
+      string,
+      any
+    >),
+  };
+}
+
+/**
+ * @description Finds stashed populate keys for a relation
+ * @summary Filters the deleted-populate stash to the entries whose cache key belongs to the given parent model class and relation property.
+ * @param {Model} parentModel - The parent model whose relation is being processed
+ * @param {string} propertyKey - The relation property key
+ * @param {Record<string, any>} stash - The deleted-populate stash to filter
+ * @return {string[]} The cache keys that belong to the relation
+ * @function populateKeysForRelation
+ * @memberOf module:core
+ */
+function populateKeysForRelation(
+  parentModel: Model,
+  propertyKey: string,
+  stash: Record<string, any>
+): string[] {
+  const prefix = getPopulateKey(
+    parentModel.constructor.name,
+    propertyKey,
+    ""
+  );
+  return Object.keys(stash).filter((cacheKey) => cacheKey.startsWith(prefix));
+}
+
+/**
+ * @description Evicts and stashes deleted related models in one cache pass
+ * @summary Batches the populate-cache eviction of every removed id together with the deleted-populate stash update into a single cache copy and a single `context.accumulate` call. Used by the cascade delete handlers so deleting many children does not copy the populate cache once per child. Ids without a resolved deleted model are still evicted but are not stashed.
+ * @template M - The parent model type extending Model
+ * @template F - The context flags type
+ * @param {Context<F>} context - The context performing the delete
+ * @param {M} parentModel - The parent model that owns the relation
+ * @param {string} propertyKey - The relation property key
+ * @param {ReadonlyArray<string | number>} ids - The primary keys of the deleted related models
+ * @param {ReadonlyArray<any>} [deletedModels] - The deleted model instances, aligned with `ids`
+ * @return {Promise<void>} A promise that resolves once the cache and stash have been updated
+ * @function evictAndStashModelsForPopulate
+ * @memberOf module:core
+ */
+async function evictAndStashModelsForPopulate<
+  M extends Model,
+  F extends AdapterFlags,
+>(
+  context: Context<F>,
+  parentModel: M,
+  propertyKey: string,
+  ids: ReadonlyArray<string | number>,
+  deletedModels?: ReadonlyArray<any>
+): Promise<void> {
+  if (!ids.length) return;
+  const parentName = parentModel.constructor.name;
+  const log = context.logger.for(evictAndStashModelsForPopulate);
+  const cache = {
+    ...((context.getOrUndefined("cacheForPopulate" as any) || {}) as Record<
+      string,
+      any
+    >),
+  };
+  const stash = getDeletedPopulateCache(context);
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const cacheKey = getPopulateKey(parentName, propertyKey, id);
+    delete cache[cacheKey];
+    delete cache[`${cacheKey}:cache`];
+    log.debug(`evicted populate cache key ${cacheKey}`);
+    const deleted = deletedModels?.[i];
+    if (deleted !== undefined && deleted !== null) stash[cacheKey] = deleted;
+  }
+  await context.accumulate({
+    cacheForPopulate: cache,
+    [POPULATE_DELETED_CACHE]: stash,
+  } as any);
+}
+
+/**
+ * @description Restores deleted related models to the populate cache for the rest of a delete
+ * @summary Restores the stashed deleted models to the populate cache immediately before the delete operation's populate hook runs, so the operation can still observe the rows it just removed. It is invoked by `populateAndEvictDeletedForPopulate`, which always evicts the restored entries again in a `finally`. It is a no-op unless cascade delete is enabled and entries were stashed for the relation.
+ * @template M - The parent model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance
+ * @param {ContextOf<R>} context - The context performing the delete
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The relation property key
+ * @param {M} model - The parent model being deleted
+ * @return {Promise<void>} A promise that resolves when the cache has been updated
+ * @function restoreDeletedForPopulate
+ * @memberOf module:core
+ */
+export async function restoreDeletedForPopulate<
+  M extends Model,
+  R extends Repo<M>,
+>(
+  this: R,
+  context: ContextOf<R>,
+  data: RelationsMetadata,
+  key: keyof M,
+  model: M
+): Promise<void> {
+  if (data.cascade?.delete !== Cascade.CASCADE) return;
+  const stash = getDeletedPopulateCache(context);
+  const cacheKeys = populateKeysForRelation(
+    model,
+    key as string,
+    stash
+  );
+  if (!cacheKeys.length) return;
+  const cache = {
+    ...((context.getOrUndefined("cacheForPopulate" as any) || {}) as Record<
+      string,
+      any
+    >),
+  };
+  for (const cacheKey of cacheKeys) cache[cacheKey] = stash[cacheKey];
+  await context.accumulate({ cacheForPopulate: cache } as any);
+}
+
+/**
+ * @description Evicts deleted related models once a delete operation has populated them
+ * @summary Removes the stash entries restored by `restoreDeletedForPopulate` and clears both their canonical cache keys and legacy `:cache` aliases, so later populates in the same context fall back to the repository. It is called from the `finally` block of `populateAndEvictDeletedForPopulate`, so it runs even when populate throws. It is a no-op unless cascade delete is enabled and entries were stashed for the relation.
+ * @template M - The parent model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance
+ * @param {ContextOf<R>} context - The context performing the delete
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The relation property key
+ * @param {M} model - The parent model being deleted
+ * @return {Promise<void>} A promise that resolves when the cache and stash have been updated
+ * @function evictDeletedForPopulate
+ * @memberOf module:core
+ */
+export async function evictDeletedForPopulate<
+  M extends Model,
+  R extends Repo<M>,
+>(
+  this: R,
+  context: ContextOf<R>,
+  data: RelationsMetadata,
+  key: keyof M,
+  model: M
+): Promise<void> {
+  if (data.cascade?.delete !== Cascade.CASCADE) return;
+  const stash = getDeletedPopulateCache(context);
+  const cacheKeys = populateKeysForRelation(
+    model,
+    key as string,
+    stash
+  );
+  if (!cacheKeys.length) return;
+  const cache = {
+    ...((context.getOrUndefined("cacheForPopulate" as any) || {}) as Record<
+      string,
+      any
+    >),
+  };
+  for (const cacheKey of cacheKeys) {
+    delete cache[cacheKey];
+    delete cache[`${cacheKey}:cache`];
+    delete stash[cacheKey];
+  }
+  await context.accumulate({
+    cacheForPopulate: cache,
+    [POPULATE_DELETED_CACHE]: stash,
+  } as any);
+}
+
+/**
+ * @description Populates a relation after a cascade delete and always evicts the deleted entries
+ * @summary Error-safe AFTER handler for cascade delete relations. It restores the stashed deleted models into the populate cache only for the duration of the populate call, then evicts them and clears the stash in a `finally`. Because eviction runs in `finally`, a populate failure under `breakOnHandlerError=true` cannot skip it, so no deleted child survives in `cacheForPopulate` or the stash and a later same-context populate falls back to the repository. Relations without stashed entries just delegate to the regular `populate`.
+ * @template M - The parent model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance
+ * @param {ContextOf<R>} context - The context performing the delete
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The relation property key
+ * @param {M} model - The parent model being deleted
+ * @return {Promise<void>} A promise that resolves when the relation has been populated and the deleted entries evicted
+ * @function populateAndEvictDeletedForPopulate
+ * @memberOf module:core
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant populateAndEvictDeletedForPopulate
+ *   participant restoreDeletedForPopulate
+ *   participant populate
+ *   participant evictDeletedForPopulate
+ *
+ *   Caller->>populateAndEvictDeletedForPopulate: this, context, data, key, model
+ *   activate populateAndEvictDeletedForPopulate
+ *   alt no stashed entries for the relation
+ *     populateAndEvictDeletedForPopulate->>populate: context, data, key, model
+ *   else stashed entries exist
+ *     populateAndEvictDeletedForPopulate->>restoreDeletedForPopulate: context, data, key, model
+ *     restoreDeletedForPopulate-->>populateAndEvictDeletedForPopulate: void
+ *     populateAndEvictDeletedForPopulate->>populate: context, data, key, model
+ *     alt populate throws
+ *       populate--x populateAndEvictDeletedForPopulate: error
+ *     else populate succeeds
+ *       populate-->>populateAndEvictDeletedForPopulate: void
+ *     end
+ *     populateAndEvictDeletedForPopulate->>evictDeletedForPopulate: context, data, key, model (finally)
+ *     evictDeletedForPopulate-->>populateAndEvictDeletedForPopulate: void
+ *   end
+ *   populateAndEvictDeletedForPopulate-->>Caller: void
+ *   deactivate populateAndEvictDeletedForPopulate
+ */
+export async function populateAndEvictDeletedForPopulate<
+  M extends Model,
+  R extends Repo<M>,
+>(
+  this: R,
+  context: ContextOf<R>,
+  data: RelationsMetadata,
+  key: keyof M,
+  model: M
+): Promise<void> {
+  if (data.cascade?.delete !== Cascade.CASCADE) {
+    return (populate as any).call(this, context, data, key, model);
+  }
+  const stash = getDeletedPopulateCache(context);
+  const hasStash =
+    populateKeysForRelation(model, key as string, stash).length > 0;
+  if (!hasStash) {
+    return (populate as any).call(this, context, data, key, model);
+  }
+  await (restoreDeletedForPopulate as any).call(this, context, data, key, model);
+  try {
+    await (populate as any).call(this, context, data, key, model);
+  } finally {
+    await (evictDeletedForPopulate as any).call(
+      this,
+      context,
+      data,
+      key,
+      model
+    );
+  }
+}
+
 export function getTagForDeleteKey(
   tableName: string,
   fieldName: string,
@@ -1246,7 +2403,7 @@ export function getTagForDeleteKey(
  * @template F - The repository flags type
  * @param {Context<F>} context - The context for the operation
  * @param {M} parentModel - The parent model that contains the relationship
- * @param propertyKey - The property key of the relationship
+ * @param {string} propertyKey - The property key of the relationship
  * @param {string | number} pkValue - The primary key value of the related model
  * @param {any} cacheValue - The model instance to cache
  * @return {Promise<any>} A promise that resolves with the result of the cache operation
@@ -1306,7 +2463,7 @@ export async function cacheModelForPopulate<
  * @param {R} this - The repository instance
  * @param {Context<F>} context - The context for the operation
  * @param {V} data - The relations metadata
- * @param key - The property key of the relationship
+ * @param {string} key - The property key of the relationship
  * @param {M} model - The model instance
  * @return {Promise<void>} A promise that resolves when the operation is complete
  * @function populate
@@ -1427,6 +2584,58 @@ export async function populate<M extends Model, R extends Repo<M>>(
   (model as any)[key] = isArr ? res : res[0];
 }
 
+/**
+ * @description Deletes related models removed by a cascade update
+ * @summary Compares the old and new primary-key values of a cascade relation and deletes the entries present in the old model but absent from the new one. Every removed key is evicted from the populate cache in a single batched pass so a large delete does not copy the cache once per id. If the bulk delete fails, only the ids confirmed deleted (a repository read now returns `NotFoundError`) are evicted, so still-existing rows keep resolving while genuinely removed rows cannot be served from the same context. A cleared collection (`null`) is treated as empty. For a single-valued relation, an explicit `null` therefore removes the old linked row when both `cascade.update` and `cascade.delete` are `Cascade.CASCADE`, while an omitted (`undefined`) relation returns early and deletes nothing.
+ * @template M - The model type extending Model
+ * @template R - The repository type extending Repo<M>
+ * @param {R} this - The repository instance
+ * @param {ContextOf<R>} context - The context for the operation
+ * @param {RelationsMetadata} data - The relations metadata
+ * @param {string} key - The relation property key
+ * @param {M} model - The new model instance
+ * @param {M} oldModel - The persisted model instance used to detect removed relations
+ * @return {Promise<void>} A promise that resolves when the removed relations have been deleted and evicted
+ * @throws {InternalError} If no old model is available, if the old and new values have incompatible shapes, if the related repository cannot be resolved, or if the bulk delete fails
+ * @function cascadeDelete
+ * @memberOf module:core
+ * @mermaid
+ * sequenceDiagram
+ *   autonumber
+ *   participant Caller
+ *   participant cascadeDelete
+ *   participant repo
+ *   participant evictModelsForPopulate
+ *
+ *   Caller->>cascadeDelete: this, context, data, key, model, oldModel
+ *   activate cascadeDelete
+ *   cascadeDelete->>cascadeDelete: reduce old and new relation values to primary keys
+ *   cascadeDelete->>cascadeDelete: compute toDelete = old - new
+ *   cascadeDelete->>cascadeDelete: resolve repo for the relation
+ *   cascadeDelete->>repo: deleteAll(toDelete, context)
+ *   activate repo
+ *   alt deleteAll succeeds
+ *     repo-->>cascadeDelete: deleted
+ *     cascadeDelete->>evictModelsForPopulate: context, model, key, every removed id
+ *     evictModelsForPopulate-->>cascadeDelete: void (one cache copy)
+ *   else deleteAll throws after removing part of the batch
+ *     repo--x cascadeDelete: error
+ *     loop for each requested id
+ *       cascadeDelete->>repo: read(id, context)
+ *       alt read throws NotFoundError
+ *         cascadeDelete->>cascadeDelete: id confirmed deleted
+ *       else read succeeds
+ *         cascadeDelete->>cascadeDelete: id still exists; keep cached
+ *       end
+ *     end
+ *     cascadeDelete->>evictModelsForPopulate: context, model, key, confirmed deleted ids
+ *     evictModelsForPopulate-->>cascadeDelete: void (one cache copy)
+ *     cascadeDelete--x Caller: InternalError wrapping the delete failure
+ *   end
+ *   deactivate repo
+ *   cascadeDelete-->>Caller: void
+ *   deactivate cascadeDelete
+ */
 export async function cascadeDelete<M extends Model, R extends Repo<M>>(
   this: R,
   context: ContextOf<R>,
@@ -1473,16 +2682,42 @@ export async function cascadeDelete<M extends Model, R extends Repo<M>>(
     this.adapter.alias
   );
   if (!repo) throw new InternalError("Could not find repo");
+
+  const removedIds = toDelete.map((removed) => reduceToPk(removed)) as Array<
+    string | number
+  >;
+  let deleted: M[] = [];
+  let deleteError: unknown;
   try {
-    const deleted = await repo
-      .override(this._overrides)
-      .deleteAll(toDelete, context);
-    context.logger.debug(
-      `Deleted ${deleted.length} entries from table ${Model.tableName(repo.class)} due to cascade rules with `
-    );
+    deleted = await repo.override(this._overrides).deleteAll(toDelete, context);
   } catch (e: unknown) {
-    throw new InternalError(`Error deleting cascade entries: ${e}`);
+    deleteError = e;
   }
+
+  if (deleteError) {
+    // A bulk delete can fail after removing part of the batch. Evict only the
+    // ids we can confirm are gone so still-existing rows keep resolving.
+    const confirmedDeleted: Array<string | number> = [];
+    for (const id of removedIds) {
+      try {
+        await repo.override(this._overrides).read(id, context);
+      } catch (e: unknown) {
+        if (e instanceof NotFoundError) confirmedDeleted.push(id);
+      }
+    }
+    await evictModelsForPopulate(
+      context,
+      model,
+      key as string,
+      confirmedDeleted
+    );
+    throw new InternalError(`Error deleting cascade entries: ${deleteError}`);
+  }
+
+  context.logger.debug(
+    `Deleted ${deleted.length} entries from table ${Model.tableName(repo.class)} due to cascade rules with `
+  );
+  await evictModelsForPopulate(context, model, key as string, removedIds);
 }
 
 /**
@@ -1509,7 +2744,7 @@ const commomTypes = [
  * @summary Examines a model property's type metadata to determine the appropriate repository for related models
  * @template M - The model type extending Model
  * @param {any} model - The model instance containing the property
- * @param propertyKey - The property key to examine
+ * @param {string} propertyKey - The property key to examine
  * @return {Repo<M>} A repository for the model type associated with the property
  * @function repositoryFromTypeMetadata
  * @memberOf module:core

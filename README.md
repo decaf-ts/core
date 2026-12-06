@@ -38,7 +38,7 @@ Decaf Core provides the foundational building blocks for the Decaf TypeScript ec
 
 Documentation [here](https://decaf-ts.github.io/core/), Test results [here](https://decaf-ts.github.io/core/workdocs/reports/html/test-report.html) and Coverage [here](https://decaf-ts.github.io/core/workdocs/reports/coverage/lcov-report/index.html)
 
-Minimal size: 52.2 KB kb gzipped
+Minimal size: 52.4 KB kb gzipped
 
 
 # Core Package — Detailed Description
@@ -336,6 +336,14 @@ export class User extends Model {
 *   **Delete** with `cascade.delete = Cascade.NONE` (the default) removes the owner's junction rows but keeps the related models and their populate-cache entries. With `cascade.delete = Cascade.CASCADE` it also deletes the related models, removes their junction rows, and evicts them from the populate cache.
 
 A bidirectional `@manyToMany` owns a separate junction table per side, and each side syncs only its own table.
+
+### Null vs undefined on collection-relation update
+
+For `@oneToMany` and `@manyToMany`, an explicit `null` and an empty array (`[]`) both mean "no links":
+
+*   `null` and `[]` remove every link. With `cascade.delete = Cascade.CASCADE` the removed related rows are deleted; with `Cascade.NONE` they are retained.
+*   `undefined` means the relation was omitted by a partial update. Core restores the stored value from the persisted model and writes it back, so persistence does not drop the relation. With both `mergeForUpdate` and `applyUpdateValidation` disabled the stored value cannot be recovered.
+*   A `@manyToMany` update always removes the junction rows of entries removed from the relation, regardless of `cascade.delete`. Removed entries are also evicted from the populate cache; retained entries stay cached.
 
 ### Populate Cache and Relation Deletes
 

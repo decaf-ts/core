@@ -8,6 +8,7 @@ import {
   prop as property,
 } from "@decaf-ts/decoration";
 import { inject, injectable } from "@decaf-ts/injectable-decorators";
+import type { InjectOptions } from "@decaf-ts/injectable-decorators";
 import { PersistenceKeys } from "../persistence//constants";
 import type { ModelConstructor } from "@decaf-ts/decorator-validation";
 import type { CrudOperations } from "@decaf-ts/db-decorators";
@@ -38,7 +39,30 @@ export const read = () => OperationGuard(OperationKeys.READ);
 export const update = () => OperationGuard(OperationKeys.UPDATE);
 export const del = () => OperationGuard(OperationKeys.DELETE);
 
-export function service(key?: string | ModelConstructor<any>) {
+/**
+ * @description Registers or injects a model service, depending on where it is applied.
+ * @summary On a class, marks the class as a boot-safe singleton service injectable and records its persistence service key. On a property, resolves and injects the service, forwarding `options` to {@link inject} so the injection resolution policy (for example `Inject.fresh()` or `Inject.scoped(...)`) can be selected. A method/descriptor form is also handled by delegating to {@link inject}.
+ * @param {string | ModelConstructor<any>} [key] Service key. Defaults to the class for the class form and to the property type for the property form.
+ * @param {Partial<InjectOptions>} [options] Injection options forwarded to {@link inject} for the property form (for example `Inject.fresh()`); ignored by the class form, which always registers a singleton.
+ * @return {function(any, any, any): any} A decorator that either registers the service class or injects the service property.
+ * @memberOf module:core
+ * @example
+ * ```typescript
+ * // class form: boot-safe singleton registration
+ * @service(UploadService)
+ * class UploadServiceImpl {}
+ *
+ * // property form: forward the resolution policy to @inject
+ * class Uploader {
+ *   @service("UploadSession", Inject.fresh())
+ *   private session!: UploadSession;
+ * }
+ * ```
+ */
+export function service(
+  key?: string | ModelConstructor<any>,
+  options?: Partial<InjectOptions>
+) {
   return function service(target: any, prop?: any, descriptor?: any) {
     if (!descriptor && !prop) {
       // class
@@ -53,7 +77,7 @@ export function service(key?: string | ModelConstructor<any>) {
 
     const decs = [];
     if (descriptor && typeof descriptor.value === "number") {
-      decs.push(inject(key));
+      decs.push(options ? inject(key, options) : inject(key));
     } else if (!descriptor && !prop) {
       Metadata.set(PersistenceKeys.SERVICE, key, target);
       decs.push(
@@ -69,7 +93,7 @@ export function service(key?: string | ModelConstructor<any>) {
         })
       );
     } else if (!descriptor) {
-      decs.push(inject(key));
+      decs.push(options ? inject(key, options) : inject(key));
     } else throw new Error("Invalid decorator usage. Should be impossible");
 
     // decs.push(metadata(PersistenceKeys.SERVICE, key));

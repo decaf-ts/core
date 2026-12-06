@@ -202,6 +202,14 @@ export class User extends Model {
 
 A bidirectional `@manyToMany` owns a separate junction table per side, and each side syncs only its own table.
 
+### Null vs undefined on collection-relation update
+
+For `@oneToMany` and `@manyToMany`, an explicit `null` and an empty array (`[]`) both mean "no links":
+
+*   `null` and `[]` remove every link. With `cascade.delete = Cascade.CASCADE` the removed related rows are deleted; with `Cascade.NONE` they are retained.
+*   `undefined` means the relation was omitted by a partial update. Core restores the stored value from the persisted model and writes it back, so persistence does not drop the relation. With both `mergeForUpdate` and `applyUpdateValidation` disabled the stored value cannot be recovered.
+*   A `@manyToMany` update always removes the junction rows of entries removed from the relation, regardless of `cascade.delete`. Removed entries are also evicted from the populate cache; retained entries stay cached.
+
 ### Populate Cache and Relation Deletes
 
 Resolving a relation with `populate` stores the related model in the operation's `cacheForPopulate` context cache, keyed by parent model name, relation property, and related primary key (see the exported `getPopulateKey`). Create and update operations seed this cache for the related models they carry, so later `populate` calls in the same context can resolve without another read. `populate` on a `read` deliberately bypasses this cache and reads through the repository.

@@ -649,7 +649,7 @@ export async function oneToManyOnCreateUpdate<
 
 /**
  * @description Handles one-to-many relationship updates
- * @summary Processes a one-to-many relationship when updating a model, delegating to oneToManyOnCreate if cascade update is enabled
+ * @summary Processes a one-to-many relationship when updating a model. An omitted (`undefined`) relation is restored from the persisted model and written back so persistence keeps it; when cascade update is enabled the relation values are then created/updated through oneToManyOnCreateUpdate.
  * @template M - The model type extending Model
  * @template R - The repository type extending Repo<M, F, C>
  * @template V - The relations metadata type extending RelationsMetadata
@@ -687,6 +687,15 @@ export async function oneToManyOnUpdate<M extends Model, R extends Repo<M>>(
   model: M,
   oldModel?: M
 ): Promise<void> {
+  const rawValue: any = model[key];
+  if (typeof rawValue === "undefined") {
+    // An omitted relation means "keep what is stored". Fall back to the old
+    // model (partial updates disable the merge that would normally restore it)
+    // and write the retained value back so it is not dropped on persistence.
+    const retained = oldModel ? oldModel[key] : undefined;
+    if (typeof retained === "undefined" || retained === null) return;
+    (model as any)[key] = retained;
+  }
   const { cascade } = data;
   if (cascade.update !== Cascade.CASCADE) return;
   return oneToManyOnCreateUpdate.apply(this as any, [
@@ -1673,13 +1682,13 @@ async function unlinkManyToManyJunctions<M extends Model, R extends Repo<M>>(
  * ids are left cached. If the bulk delete fails, only the ids confirmed deleted
  * by a repository read are evicted before the original error is rethrown.
  * Without cascade update the method is a no-op. When `model[key]` is
- * `undefined` the relation was omitted by a partial update, so the method
- * returns early without unlinking or cascade-deleting anything, mirroring
- * `cascadeDelete` instead of treating the omission as an empty relation. An
- * explicit `[]` clears on both the merged and unmerged paths; an explicit
- * `null` clears only on the unmerged (`mergeForUpdate=false`) path, because the
- * default merged path drops `null` in `Model.merge` and keeps the prior
- * relation (fail-safe).
+ * `undefined` the relation was omitted by a partial update: the stored value is
+ * restored from the persisted model and written back so it is not dropped on
+ * persistence; if no stored value exists the method returns early. This avoids
+ * treating the omission as an empty relation. An explicit `[]` clears on both
+ * the merged and unmerged paths; an explicit `null` clears only on the unmerged
+ * (`mergeForUpdate=false`) path, because the default merged path drops `null`
+ * in `Model.merge` and keeps the prior relation (fail-safe).
  * @template M - The owner model type extending Model
  * @template R - The repository type extending Repo<M>
  * @param {R} this - The repository instance
@@ -1746,16 +1755,22 @@ export async function manyToManyOnUpdate<M extends Model, R extends Repo<M>>(
   model: M,
   oldModel?: M
 ): Promise<void> {
+  // A partial update that omits the relation must not be treated as an empty
+  // relation; otherwise every old id is unlinked (and cascade-deleted). This
+  // mirrors `cascadeDelete` and the single-relation handlers: restore the
+  // stored value from the old model and write it back so persistence does not
+  // drop the relation. An explicit `[]` still clears on both the merged and
+  // unmerged paths. An explicit `null` clears only on the unmerged
+  // (`mergeForUpdate=false`) path: with the default merged path `Model.merge`
+  // drops `null`, so the merged model keeps the prior relation (fail-safe).
+  if (typeof model[key] === "undefined") {
+    const retained = oldModel ? oldModel[key] : undefined;
+    if (typeof retained === "undefined" || retained === null) return;
+    (model as any)[key] = retained;
+  }
   const { cascade } = data;
   if (cascade.update !== Cascade.CASCADE) return;
   if (!validBidirectionalRelation(model, data)) return;
-  // A partial update that omits the relation must not be treated as an empty
-  // relation; otherwise every old id is unlinked (and cascade-deleted). This
-  // mirrors `cascadeDelete`. An explicit `[]` still clears on both the merged
-  // and unmerged paths. An explicit `null` clears only on the unmerged
-  // (`mergeForUpdate=false`) path: with the default merged path `Model.merge`
-  // drops `null`, so the merged model keeps the prior relation (fail-safe).
-  if (typeof model[key] === "undefined") return;
 
   const pkName = Model.pk(model.constructor as ModelConstructor<M>);
   const newValues: any[] = (model[key] as any) || [];

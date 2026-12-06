@@ -28,13 +28,33 @@ import { ObserverHandler } from "../persistence/ObserverHandler";
 import { Repository } from "../repository/index";
 import type { ModelService } from "./ModelService";
 
+/**
+ * @description Optional predicate evaluated for each registered service before it is constructed during {@link Service.boot}.
+ * @summary The filter runs before `Injectables.get`, so a rejected service is never
+ * instantiated. It may return a promise; a rejected/thrown filter aborts boot with
+ * an {@link InternalError} that names the offending constructor (fail closed).
+ * @template S The service type being filtered.
+ */
+export type ServiceBootFilter<S extends Service = Service> = (
+  ctor: Constructor<S>,
+  key: string
+) => boolean | Promise<boolean>;
+
 export abstract class Service<
-    C extends Context<ContextFlags<any>> = Context<ContextFlags<any>>,
-  >
+  C extends Context<ContextFlags<any>> = Context<ContextFlags<any>>,
+>
   extends ContextualLoggedClass<C>
   implements PersistenceObservable<C>, PersistenceObserver<C>
 {
   protected observers: Observer[] = [];
+
+  /**
+   * @description Constructors of services that were actually booted.
+   * @summary Used to keep shutdown symmetric: a service skipped by the boot filter
+   * is not resolved again merely to be shut down. Empty before the first filtered
+   * boot so legacy shutdown keeps its original "shut down every service" behavior.
+   */
+  private static bootedServices = new Set<Constructor<Service>>();
 
   protected observerHandler?: ObserverHandler;
 
@@ -337,8 +357,13 @@ export abstract class Service<
   }
 
   static async boot<C extends Context<any> = any>(
-    ...args: MaybeContextualArg<C>
+    ...args: MaybeContextualArg<C, [ServiceBootFilter] | []>
   ): Promise<void> {
+    const filter =
+      typeof args[0] === "function"
+        ? (args.shift() as ServiceBootFilter)
+        : undefined;
+
     let ctx = args.pop();
     if (typeof ctx !== "undefined" && !(ctx instanceof Context)) {
       args.push(ctx);
@@ -364,15 +389,39 @@ export abstract class Service<
     if (!services || !Object.keys(services).length)
       throw new InternalError(`No services registered for shutdown`);
     for (const [key, service] of Object.entries(services)) {
+      const ctor = service as Constructor<Service>;
+      // The filter must run before `Injectables.get` so a filtered-out service is
+      // never constructed. A filter failure aborts boot instead of silently
+      // skipping (fail closed) and a skipped dependency is not swallowed: a
+      // dependent service that still needs it fails loudly in its own boot.
+      if (filter) {
+        let allowed: boolean;
+        try {
+          allowed = await filter(ctor, key);
+        } catch (e: unknown) {
+          throw new InternalError(
+            `Failed to evaluate boot filter for ${ctor.name} (key: ${key}): ${
+              e instanceof Error ? e.message : String(e)
+            }`
+          );
+        }
+        if (!allowed) {
+          log.verbose(
+            `Skipping ${ctor.name} service (boot filter rejected; key: ${key})`
+          );
+          continue;
+        }
+      }
       try {
         log.verbose(`Booting ${service.name} service...`);
-        const s = Injectables.get<Service>(service as Constructor<Service>);
+        const s = Injectables.get<Service>(ctor);
         if (!s)
           throw new InternalError(`Failed to resolve injectable for ${key}`);
         if (s instanceof ClientBasedService) {
           log.verbose(`Initializing ${service.name} service...`);
           await s.boot(...ctxArgs);
         }
+        Service.bootedServices.add(ctor);
       } catch (e: unknown) {
         throw new InternalError(`Failed to boot ${service.name} service:${e}`);
       }
@@ -380,8 +429,13 @@ export abstract class Service<
   }
 
   static async shutdown<C extends Context<any> = any>(
-    ...args: MaybeContextualArg<C>
+    ...args: MaybeContextualArg<C, [ServiceBootFilter] | []>
   ): Promise<void> {
+    const filter =
+      typeof args[0] === "function"
+        ? (args.shift() as ServiceBootFilter)
+        : undefined;
+
     let ctx = args.pop();
     if (typeof ctx !== "undefined" && !(ctx instanceof Context)) {
       args.push(ctx);
@@ -407,9 +461,37 @@ export abstract class Service<
     if (!services || !Object.keys(services).length)
       throw new InternalError(`No services registered for shutdown`);
     for (const [key, service] of Object.entries(services).reverse()) {
+      const ctor = service as Constructor<Service>;
+      // Shutdown symmetry: only visit services that were booted when a filtered
+      // boot already narrowed the set, and honor an explicit shutdown filter.
+      if (
+        Service.bootedServices.size > 0 &&
+        !Service.bootedServices.has(ctor)
+      ) {
+        log.verbose(`Skipping ${ctor.name} shutdown (service was not booted)`);
+        continue;
+      }
+      if (filter) {
+        let allowed: boolean;
+        try {
+          allowed = await filter(ctor, key);
+        } catch (e: unknown) {
+          throw new InternalError(
+            `Failed to evaluate shutdown filter for ${ctor.name} (key: ${key}): ${
+              e instanceof Error ? e.message : String(e)
+            }`
+          );
+        }
+        if (!allowed) {
+          log.verbose(
+            `Skipping ${ctor.name} shutdown (shutdown filter rejected; key: ${key})`
+          );
+          continue;
+        }
+      }
       try {
         log.verbose(`Shutting down ${service.name} service...`);
-        const s = Injectables.get<Service>(service as Constructor<Service>);
+        const s = Injectables.get<Service>(ctor);
         if (!s)
           throw new InternalError(`Failed to resolve injectable for ${key}`);
         if (s instanceof ClientBasedService) {
@@ -427,6 +509,7 @@ export abstract class Service<
         throw new InternalError(`Failed to Shutdown services ${key}: ${e}`);
       }
     }
+    Service.bootedServices.clear();
   }
 }
 

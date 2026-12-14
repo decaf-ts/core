@@ -1712,7 +1712,7 @@ export class Repository<
         writable: false,
       });
     const log = this.log.for(this.observe);
-    const tableName = this.class.name; // Model.tableName(this.class);
+    const tableName = Model.tableName(this.class);
 
     if (!this.observerHandler?.count()) {
       this.adapter.observe(
@@ -1727,6 +1727,7 @@ export class Repository<
           ...args: [...any[], ContextOf<any>]
         ) => {
           if (typeof table === "string") return table === tableName;
+          if (Model.tableName(table) === tableName) return true;
           return Metadata.constr(table) === Metadata.constr(this.class);
         }
       );
@@ -1925,8 +1926,7 @@ export class Repository<
     }
     if (registryName in this._cache)
       return this._cache[registryName] as unknown as
-        | Constructor<Repo<M>>
-        | Repo<M>;
+        Constructor<Repo<M>> | Repo<M>;
     if (name in this._cache)
       return this._cache[name] as unknown as Constructor<Repo<M>> | Repo<M>;
     throw new InternalError(

@@ -1732,6 +1732,7 @@ export class Repository<
         }
       );
     }
+
     log.verbose(
       `now observing ${this.adapter} filtering on table === ${tableName}`
     );

@@ -13,6 +13,34 @@ import {
 import { TransactionOperationKeys } from "./constants";
 import type { Repo } from "../repository/Repository";
 
+/**
+ * @description Checks whether an observer event targets a given model class
+ * @summary Resolves the event target to a persistence table and compares it
+ * with the model's table. Event targets can be a model constructor (local
+ * adapter dispatch), a table name, or a registered model name (the string
+ * format used when events cross a process boundary, such as SSE dispatch).
+ * Matching by table also lets model subclasses sharing a `@table` observe each
+ * other's events.
+ * @param {Constructor | string} target - The event target (constructor, table name, or model name)
+ * @param {Constructor} model - The model class being observed
+ * @return {boolean} True when the event belongs to the model's table
+ * @function eventTargetMatchesModel
+ * @memberOf module:core.persistence
+ */
+export function eventTargetMatchesModel(
+  target: Constructor | string,
+  model: Constructor
+): boolean {
+  const tableName = Model.tableName(model);
+  if (typeof target === "string") {
+    if (target === tableName) return true;
+    const registered = Model.get(target) as Constructor | undefined;
+    return !!registered && Model.tableName(registered) === tableName;
+  }
+  if (Model.tableName(target) === tableName) return true;
+  return Metadata.constr(target) === Metadata.constr(model);
+}
+
 export function onlyOnCreate(clazz: ModelConstructor<any>) {
   return onlyOnFilter(clazz, [
     OperationKeys.CREATE,
@@ -64,13 +92,15 @@ export function onlyOnFilter(
       args,
       onlyOnFilter
     );
+    const target =
+      typeof table === "string"
+        ? table
+        : Model.tableName(table) || `${table}`;
     log.silly(
-      `filtering ${event} event for${table ? ` ${Model.tableName(table) || table}` : ``} ${id}`
+      `filtering ${event} event for${table ? ` ${target}` : ``} ${id}`
     );
     return (
-      (typeof table === "string"
-        ? table === Model.tableName(clazz) || table === clazz.constructor.name
-        : Metadata.constr(clazz) === Metadata.constr(table)) &&
+      eventTargetMatchesModel(table, clazz as unknown as Constructor) &&
       ops.includes(event)
     );
   };

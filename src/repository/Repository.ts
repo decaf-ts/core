@@ -54,7 +54,10 @@ import { prepared } from "../query/decorators";
 import { PreparedStatementKeys } from "../query/constants";
 import { Paginator } from "../query/Paginator";
 import { SerializedPage } from "../query/Paginator";
-import { getFilters } from "../persistence/event-filters";
+import {
+  eventTargetMatchesModel,
+  getFilters,
+} from "../persistence/event-filters";
 import { Context } from "../persistence/index";
 import { UnsupportedError } from "../persistence/errors";
 
@@ -1726,9 +1729,7 @@ export class Repository<
           // eslint-disable-next-line @typescript-eslint/no-unused-vars
           ...args: [...any[], ContextOf<any>]
         ) => {
-          if (typeof table === "string") return table === tableName;
-          if (Model.tableName(table) === tableName) return true;
-          return Metadata.constr(table) === Metadata.constr(this.class);
+          return eventTargetMatchesModel(table, this.class);
         }
       );
     }

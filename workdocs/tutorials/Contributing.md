@@ -1,8 +1,7 @@
 ## Contributing
 
-[fork]: https://github.com/actions/dependency-review-action/fork
-[pr]: https://github.com/actions/dependency-review-action/compare
-[code-of-conduct]: CODE_OF_CONDUCT.md
+[fork]: https://github.com/decaf-ts/core/fork
+[pr]: https://github.com/decaf-ts/core/compare
 [developers-guide]: ./For%20Developers.md
 
 Hi there! I'm thrilled that you'd like to contribute to this project. Your help is essential for keeping it great.
@@ -10,10 +9,6 @@ Hi there! I'm thrilled that you'd like to contribute to this project. Your help 
 Contributions to this project are
 [released](https://help.github.com/articles/github-terms-of-service/#6-contributions-under-repository-license)
 to the public under the [project's open source license](../../LICENSE.md).
-
-Please note that this project is released with a [Contributor Code of
-Conduct][code-of-conduct]. By participating in this project you agree
-to abide by its terms.
 
 ### Bootstrapping the project
 
@@ -30,7 +25,7 @@ npm run build
 npm run test:all
 ```
 
-_Note_: We don't have any useful tests yet, contributions are welcome!
+Tests live under `tests/unit`, `tests/integration`, and `tests/e2e`; run `npm run test:all` to execute them.
 
 ## Submitting a pull request
 
@@ -61,4 +56,4 @@ The acceptance of a pull request will trigger an automatic release by the CI.
 
 ## Developers Guide
 
-Please follow read the [developers guide] before making any changes.
+Please read the [developers guide] before making any changes.

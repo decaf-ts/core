@@ -63,28 +63,27 @@ sequenceDiagram
 
 ```typescript
 import path from "node:path";
-import { FilesystemAdapter, Repository } from "@decaf-ts/core";
+import { Repository } from "@decaf-ts/core";
+import { FilesystemAdapter } from "@decaf-ts/core/fs";
 import { User } from "./models/User";
 
-const adapter = new FilesystemAdapter(
-  {
-    rootDir: path.join(process.cwd(), ".decaf-data"),
-    jsonSpacing: 2,
-    onHydrated: ({ table, records }) => {
-      console.info(`Hydrated ${records} ${table} records from disk`);
-    },
+const adapter = new FilesystemAdapter({
+  user: "local-user",
+  rootDir: path.join(process.cwd(), ".decaf-data"),
+  jsonSpacing: 2,
+  onHydrated: ({ table, records }) => {
+    console.info(`Hydrated ${records} ${table} records from disk`);
   },
-  "local-fs"
-);
+});
 
 const repo = new Repository(adapter, User);
 await repo.create(new User({ id: "user-1", name: "Persistent" }));
 const reloaded = await repo.read("user-1"); // survives process restarts
 
-await adapter.shutdown(); // closes open file handles when the app exits
+await adapter.shutdown(); // stops watchers and releases adapter resources
 ```
 
-For tests, point `rootDir` at a temporary folder (see `tests/fs/__helpers__/tempFs.ts`) and clean it up after each suite.
+Importing `@decaf-ts/core/fs` calls `FilesystemAdapter.decoration()` and sets `"fs"` as the current adapter alias, so the default `"fs"` alias used above is also reachable through `Repository.forModel(User)`. For tests, point `rootDir` at a temporary folder (see `tests/unit/fs/tempFs.ts`) and clean it up after each suite.
 
 ## Core Decorators
 
@@ -99,67 +98,82 @@ The library provides a set of powerful decorators for defining models and their 
 
 ```typescript
 import { table, pk, column, createdAt, updatedAt, index } from '@decaf-ts/core';
-import { model, Model } from '@decaf-ts/decorator-validation';
+import { model, Model, type ModelArg } from '@decaf-ts/decorator-validation';
 
 @table('users')
 @model()
 export class User extends Model {
   @pk()
-  id: string;
+  id!: string;
 
   @column('user_name')
   @index()
-  name: string;
+  name!: string;
 
   @createdAt()
-  createdAt: Date;
+  createdAt!: Date;
 
   @updatedAt()
-  updatedAt: Date;
+  updatedAt!: Date;
+
+  constructor(arg?: ModelArg<User>) {
+    super(arg);
+  }
 }
 ```
 
 ## Complex Relations
 
-You can model complex relationships between your classes using `@oneToOne`, `@oneToMany`, `@manyToOne`, and `@manyToMany`.
+You can model complex relationships between your classes using `@oneToOne`, `@oneToMany`, `@manyToOne`, and `@manyToMany`. Give related models a public constructor (`constructor(arg?: ModelArg<Model>) { super(arg); }`) so the relation decorators accept them as constructors.
 
 ```typescript
 import { table, pk, oneToOne, oneToMany, manyToOne } from '@decaf-ts/core';
-import { model, Model } from '@decaf-ts/decorator-validation';
-import { User } from './User';
+import { model, Model, type ModelArg } from '@decaf-ts/decorator-validation';
 
 @table('profiles')
 @model()
 export class Profile extends Model {
   @pk()
-  id: string;
+  id!: string;
 
-  bio: string;
+  bio!: string;
+
+  constructor(arg?: ModelArg<Profile>) {
+    super(arg);
+  }
+}
+
+@table('users')
+@model()
+export class User extends Model {
+  @pk()
+  id!: string;
+
+  @oneToOne(() => Profile)
+  profile!: Profile;
+
+  @oneToMany(() => Post)
+  posts!: Post[];
+
+  constructor(arg?: ModelArg<User>) {
+    super(arg);
+  }
 }
 
 @table('posts')
 @model()
 export class Post extends Model {
   @pk()
-  id: string;
+  id!: string;
 
-  title: string;
+  title!: string;
 
   @manyToOne(() => User)
-  author: User;
-}
+  author!: User;
 
-@table('users')
-@model()
-export class User extends Model {
-  @pk()
-  id: string;
-
-  @oneToOne(() => Profile)
-  profile: Profile;
-
-  @oneToMany(() => Post)
-  posts: Post[];
+  constructor(arg?: ModelArg<Post>) {
+    super(arg);
+  }
 }
 ```
 
@@ -179,20 +193,24 @@ Restoring an omitted relation needs the persisted model, which the repository lo
 
 ```typescript
 import { table, pk, manyToMany, Cascade } from '@decaf-ts/core';
-import { model, Model } from '@decaf-ts/decorator-validation';
+import { model, Model, type ModelArg } from '@decaf-ts/decorator-validation';
 import { Role } from './Role';
 
 @table('users')
 @model()
 export class User extends Model {
   @pk()
-  id: string;
+  id!: string;
 
   @manyToMany(() => Role, {
     update: Cascade.CASCADE,
     delete: Cascade.NONE,
   })
-  roles: Role[];
+  roles!: Role[];
+
+  constructor(arg?: ModelArg<User>) {
+    super(arg);
+  }
 }
 ```
 
@@ -242,31 +260,39 @@ A direct child `delete`/`deleteAll` outside a parent update still cannot be inva
 
 Deleting a `@manyToMany` member through the child's own repository has the same limitation: the child delete cannot discover its owning parent's junction table or cache key. Use `evictModelForPopulate` with the known parent/relation as above, or read in a fresh context.
 
-## Extending the Adapter
+## Extending an Adapter
 
-You can create your own persistence layer by extending the `Adapter` class.
+To add a new storage backend, subclass `Adapter` and implement its abstract contract: `getClient()`, `Statement()`, `Paginator()`, `parseError()`, `create()`, `read()`, `update()`, `delete()`, and `raw()`. Override `initialize()`, `shutdown()`, `flags()`, `prepare()`/`revert()`, and `transactionLock()` only when the backend needs them.
+
+For behavior layered over an existing backend, extend a concrete adapter instead. This working example subclasses `RamAdapter` and overrides the create step:
 
 ```typescript
-import { Adapter, Model, Constructor, PrimaryKeyType } from '@decaf-ts/core';
+import { Repository } from "@decaf-ts/core";
+import type { ContextualArgs } from "@decaf-ts/core";
+import { RamAdapter } from "@decaf-ts/core/ram";
+import type { RamContext } from "@decaf-ts/core/ram";
+import { Model } from "@decaf-ts/decorator-validation";
+import type { Constructor } from "@decaf-ts/decoration";
+import type { PrimaryKeyType } from "@decaf-ts/db-decorators";
+import { User } from "./models/User";
 
-class MyCustomAdapter extends Adapter<any, any, any, any> {
-  constructor() {
-    super({}, 'my-custom-adapter');
-  }
-
-  async create<M extends Model>(
+class MyCustomAdapter extends RamAdapter {
+  override async create<M extends Model>(
     clazz: Constructor<M>,
     id: PrimaryKeyType,
-    model: Record<string, any>
+    model: Record<string, any>,
+    ...args: ContextualArgs<RamContext>
   ): Promise<Record<string, any>> {
     console.log(`Creating in ${Model.tableName(clazz)} with id ${id}`);
-    // Your database insert logic here
-    return model;
+    return super.create(clazz, id, model, ...args);
   }
-
-  // Implement other abstract methods: read, update, delete, raw
 }
+
+const adapter = new MyCustomAdapter({ user: "local-user" }, "my-custom");
+const repo = new Repository(adapter, User);
 ```
+
+To build a new backend family from scratch, use the same lifecycle and implement the full abstract contract on `Adapter`; see the `core-adapters` skill for the adapter-vs-repository decision and concrete adapter patterns in this workspace.
 
 ## Transactions (`@transactional`)
 
@@ -329,22 +355,23 @@ The limit is shared by every `ContextLock` created for the same adapter instance
 An adapter with real transactional storage (e.g. a SQL database) overrides `transactionLock()` to return a `ContextLock` subclass that wraps its native `BEGIN`/`COMMIT`/`ROLLBACK` equivalent instead of relying on the default semaphore-gated implementation:
 
 ```typescript
-import { Adapter, ContextLock } from '@decaf-ts/core';
+import { Adapter, Context, ContextLock } from '@decaf-ts/core';
 
-class MyNativeLock extends ContextLock<MyAdapter> {
-  override async begin(): Promise<void> {
+class MyNativeLock<A extends Adapter<any, any, any, any>>
+  extends ContextLock<A> {
+  override async begin(context: Context<any>): Promise<void> {
     // open a dedicated connection/transaction handle on this.adapter
   }
-  override async commit(): Promise<void> {
+  override async commit(context: Context<any>): Promise<void> {
     // commit and release the handle
   }
-  override async rollback(): Promise<void> {
+  override async rollback(err: Error, context: Context<any>): Promise<void> {
     // roll back and release the handle
   }
 }
 
-class MyAdapter extends Adapter<any, any, any, any> {
-  override transactionLock(...args: any[]): MyNativeLock {
+abstract class MyAdapter extends Adapter<any, any, any, any> {
+  override transactionLock(...args: any[]): MyNativeLock<this> {
     return new MyNativeLock(this, ...args);
   }
 }
@@ -359,7 +386,7 @@ Note that overriding `begin`/`commit`/`rollback` without calling `super.*()` (as
 The `ModelService` provides a convenient way to interact with your repositories.
 
 ```typescript
-import { ModelService, Repository } from '@decaf-ts/core';
+import { Condition, ModelService, Repository } from '@decaf-ts/core';
 import { User } from './models';
 
 class UserService extends ModelService<User, Repository<User, any>> {
@@ -368,7 +395,10 @@ class UserService extends ModelService<User, Repository<User, any>> {
   }
 
   async findActiveUsers(): Promise<User[]> {
-    return this.repository.select().where({ status: 'active' }).execute();
+    return this.repo
+      .select()
+      .where(Condition.attr<User>('status').eq('active'))
+      .execute();
   }
 }
 
@@ -382,17 +412,18 @@ The `TaskEngine` is a powerful tool for managing background jobs, including comp
 
 ### Creating a Task Handler
 
-A `TaskHandler` defines the logic for a specific task.
+Extend the abstract `TaskHandler<I, O>` class, implement `run(input, ctx)`, and decorate the class with `@task("classification")` so `TaskHandlerRegistry` can discover it.
 
 ```typescript
-import { TaskHandler, TaskContext } from '@decaf-ts/core';
+import { task, TaskContext, TaskHandler } from '@decaf-ts/core';
 
-class MyTaskHandler implements TaskHandler<any, any> {
-  async run(input: any, context: TaskContext): Promise<any> {
-    console.log('Running my task with input:', input);
-    await context.progress({ message: 'Step 1 complete' });
-    // ... task logic
-    return { result: 'success' };
+@task('my-task')
+class MyTaskHandler extends TaskHandler<{ value: number }, number> {
+  async run(input: { value: number }, ctx: TaskContext): Promise<number> {
+    ctx.logger.info('Running my task with input:', input);
+    await ctx.progress({ message: 'Step 1 complete' });
+    await ctx.heartbeat();
+    return input.value * 2;
   }
 }
 ```
@@ -400,55 +431,87 @@ class MyTaskHandler implements TaskHandler<any, any> {
 ### Using the Task Engine
 
 ```typescript
-import { TaskEngine, TaskModel, TaskHandlerRegistry } from '@decaf-ts/core';
+import {
+  DefaultTaskEngineConfig,
+  TaskBuilder,
+  TaskEngine,
+  TaskHandlerRegistry,
+} from '@decaf-ts/core';
 import { MyTaskHandler } from './MyTaskHandler';
 
-// 1. Register the handler
+// 1. A registry auto-discovers @task()-decorated handlers from loaded modules.
+//    (Keep the handler module imported so its decorator runs.)
 const registry = new TaskHandlerRegistry();
-registry.register('my-task', new MyTaskHandler());
 
-// 2. Create the task engine
-const taskEngine = new TaskEngine({ adapter, registry });
+// 2. Create and start the engine. DefaultTaskEngineConfig supplies the
+//    required workerId/concurrency/lease/poll defaults.
+const taskEngine = new TaskEngine({
+  ...DefaultTaskEngineConfig,
+  adapter,
+  registry,
+  workerId: 'local-worker',
+});
+await taskEngine.start();
 
 // 3. Push a task
-const task = new TaskModel({
-  classification: 'my-task',
-  input: { some: 'data' },
-});
-const { tracker } = await taskEngine.push(task, true);
+const task = new TaskBuilder()
+  .setClassification('my-task')
+  .setInput({ value: 21 })
+  .setMaxAttempts(1)
+  .build();
+const { task: created, tracker } = await taskEngine.push(task, true);
 
 // 4. Track the task's progress and result
-tracker.on('progress', (payload) => {
-  console.log('Task progress:', payload);
+tracker.onUpdate(async (evt) => {
+  console.log('Task update:', evt.payload);
 });
 
 const result = await tracker.resolve();
 console.log('Task result:', result);
 
-// 5. Schedule a task
-taskEngine.schedule(task).for(new Date(Date.now() + 5000)); // 5 seconds from now
+// 5. Schedule a separate task for later
+const scheduled = new TaskBuilder()
+  .setClassification('my-task')
+  .setInput({ value: 7 })
+  .build();
+await taskEngine.schedule(scheduled).for(new Date(Date.now() + 5000));
+
+await taskEngine.stop();
 ```
 
 ### Worker Threads
 
-The Task Engine can be configured to execute tasks in separate worker threads, enabling true parallelism.
+The worker-aware `TaskEngine` is exported from `@decaf-ts/core/workers`. It extends the normal engine with a Node worker-thread pool; the task models, handlers, registry, and `TaskContext` stay the same.
 
 ```typescript
-import { TaskEngine, TaskHandlerRegistry } from '@decaf-ts/core';
-import path from 'path';
+import path from 'node:path';
+import { DefaultTaskEngineConfig, TaskHandlerRegistry } from '@decaf-ts/core';
+import { TaskEngine } from '@decaf-ts/core/workers';
+
+const dataDir = path.resolve(process.cwd(), '.decaf-data');
 
 const taskEngine = new TaskEngine({
+  ...DefaultTaskEngineConfig,
   adapter,
-  registry,
+  registry: new TaskHandlerRegistry(),
+  workerId: 'worker-main',
+  concurrency: 4, // must match workerPool.size when a pool is enabled
+  workerConcurrency: 1,
   workerPool: {
-    entry: path.resolve(__dirname, './worker-entry.ts'), // Path to your worker entry file
-    size: 4, // Number of worker threads
+    // Entry is the worker entrypoint shipped by @decaf-ts/core (built output path)
+    entry: path.resolve(
+      process.cwd(),
+      'node_modules/@decaf-ts/core/lib/cjs/workers/workerThread.cjs'
+    ),
+    size: 4,
   },
   workerAdapter: {
-    adapterModule: '@decaf-ts/core/fs', // Module to load the adapter from
-    adapterClass: 'FilesystemAdapter', // Adapter class name
-    adapterArgs: [{ rootDir: './data' }, 'fs-worker'], // Arguments for the adapter constructor
-  }
+    adapterModule: '@decaf-ts/core/fs',
+    adapterClass: 'FilesystemAdapter',
+    adapterArgs: [{ rootDir: dataDir, watch: false }],
+    // worker handlers are registered from the modules imported in the worker
+    modules: { imports: [path.resolve(__dirname, './tasks.js')] },
+  },
 });
 
 await taskEngine.start();
@@ -461,8 +524,8 @@ await taskEngine.start();
 | Option | Description |
 | --- | --- |
 | `adapter` | The persistence adapter where `TaskModel` rows live. When migrations run via the CLI this is a dedicated `RamAdapter`; never reuse an alias that is also a migration target. |
-| `overrides` | Passed to `adapter.for(...)` when a task needs custom flags (for example to seed identity metadata). |
-| `registry` | `TaskHandlerRegistry` wiring classification strings to handler instances. Only registered handlers can run. |
+| `overrides` | Adapter configuration overrides forwarded to `adapter.for(...)` for task persistence. |
+| `registry` | `TaskHandlerRegistry` wiring classification strings to handler instances. Defaults to a new registry that auto-discovers `@task()`-decorated handlers. |
 | `bus` | Optional `TaskEventBus` that receives progress/log/status events. |
 | `workerId` | Uniquely identifies the worker claiming leases. Each engine (including CLI migrations) must use a different `workerId` so leases do not clash. |
 | `concurrency` | Number of work units to execute in parallel (set to `1` when migration steps must stay sequential). |
@@ -474,22 +537,25 @@ await taskEngine.start();
 | `streamBufferSize` | Byte size of the stream buffer used for large log payloads. |
 | `maxLoggingBuffer` | Upper limit (in bytes) for buffered logs before older entries are pruned. |
 | `loggingBufferTruncation` | Percentage of the buffer kept when `maxLoggingBuffer` is reached; the rest gets truncated. |
-| `gracefulShutdownMsTimeout` | Time (ms) `TaskEngine.shutdown()` waits for in-flight workers before forcing a stop. |
+| `gracefulShutdownMsTimeout` | Time (ms) `TaskEngine.stop()` waits for in-flight workers before forcing a stop. |
 | `autoShutdown` | Optional backoff configuration (`enabled`, `backoffStepMs`, `maxIdleDelayMs`) that gradually raises `pollMsIdle` until the engine stops once the queue drains. |
+
+The `workerPool`, `workerAdapter`, and `workerConcurrency` options are additional fields on the `@decaf-ts/core/workers` `TaskEngineConfig`.
 
 `TaskContext` enriches every handler callback with helpers such as:
 
 - `progress(payload)`: emit structured progress updates (`TaskEventType.PROGRESS`).
 - `pipe(...log)` and `flush()`: buffer logs that eventually feed into `TaskEventType.LOG`.
 - `heartbeat()`: extend the lease before it expires (used in long-running handlers).
-- `scheduleCompositeSteps(...)`: dynamically insert extra steps when building migration tasks.
+- `resultCache` / `cacheResult(taskId, payload)`: read and write step results for composite tasks.
+- `scheduleSteps(...).afterCurrent(ctx)` / `.atEnd(ctx)`: dynamically insert extra composite steps from inside a step.
 - `stepWriteLock`: a shared lock used by composite steps to serialize writes to the task context, so logs and results stay consistent even when compatible steps run concurrently.
 
-Composite-step concurrency is opt-in and step-scoped. `allowConcurrent` lives on `TaskStepSpecBuilder`, defaults to `false`, and only affects composite steps that share the same `lock`. The per-task `maxConcurrentCompositeSteps` limit defaults to `-1` and is independent from the engine-wide `concurrency` limit for runnable tasks.
+Composite-step concurrency is opt-in and step-scoped. `allowConcurrent` lives on `TaskStepSpec`/`TaskStepSpecBuilder` (through `CompositeTaskBuilder.addStep("handler").setAllowConcurrent(true)`), defaults to `false`, and only affects composite steps that share the same `lock`. The per-task `maxConcurrentCompositeSteps` limit defaults to `-1` and is independent from the engine-wide `concurrency` limit for runnable tasks.
 
 ### Task Engine migration guardrails
 
-When migrations run through a TaskService-backed engine the adapter alias must be dedicated to the migration queue (e.g., `decaf-cli-task-engine`). `MigrationService.migrateAdapters` enforces this by comparing every adapter alias/flavour and rejecting any run that would reuse the task engine alias as a migration target. Keeping the task queue isolated prevents lease metadata from colliding with schema updates.
+When migrations run through a TaskService-backed engine the adapter alias must be dedicated to the migration queue (e.g., `decaf-cli-task-engine`). `MigrationService.migrateAdapters` compares the task engine adapter alias against the migration adapter aliases and rejects any run that would reuse the task engine alias as a migration target. Keeping the task queue isolated prevents lease metadata from colliding with schema updates.
 
 Tune the knobs above with migrations in mind:
 - Keep `concurrency` at `1` so versions apply sequentially.
@@ -502,31 +568,33 @@ Tune the knobs above with migrations in mind:
 
 Migration orchestration often runs inside `TaskService`. Typical setup:
 
-1. Create a dedicated `Adapter`, e.g. `new RamAdapter({}, "decaf-cli-task-engine")`, and boot it before starting the `TaskService`.
+1. Create a dedicated `Adapter`, e.g. `new RamAdapter({ user: "task-engine" }, "decaf-cli-task-engine")` (from `@decaf-ts/core/ram`), and boot it before starting the `TaskService`.
 2. `await new TaskService().boot({ adapter: taskEngineAdapter })` to power the `TaskHandlerRegistry` and `TaskTracker`.
 3. Pass the `TaskService` instance into `MigrationService.migrateAdapters(..., { taskMode: true, taskService })`.
 
-`TaskService.boot` mirrors `TaskEngineConfig`: you can also supply `registry`, `bus`, or custom `overrides`, and the service builds the engine, event bus, and tracker registry. The CLI attaches a migration-only `TaskHandlerRegistry` so the worker never executes unrelated handlers.
+`TaskService.boot` mirrors `TaskEngineConfig` (plus `engine` to select a custom engine class): you can also supply `registry`, `bus`, or custom `overrides`, and the service builds the engine, event bus, and tracker registry. The CLI attaches a migration-only `TaskHandlerRegistry` so the worker never executes unrelated handlers.
 
 The CLI already follows this pattern and explicitly prevents the task engine adapter alias from appearing inside the migrating aliases, which keeps persistence targets isolated. When `taskMode` is true, every migration version produces a `CompositeTask`; use `migration.track()` or `taskService.track(id)` to attach listeners so progress/status events flow through the command logger.
 
-`TaskService.track(id)` wires the CLI logger to the matching `TaskTracker` so status/progress logs stream through your console before `TaskTracker.wait()` resolves. If a migration task fails, call `MigrationService.retry(taskId)`—it uses repository overrides to reset `status` to `PENDING`, clear `error`/lease metadata, and re-queue the work—then `taskService.track(id)` again so the TaskEngine reclaims it.
+`TaskService.track(id)` returns `{ task, tracker }`; call `tracker.attach(log)` to stream status/progress/log events through your logger before `tracker.wait()` resolves. If a migration task fails, call `MigrationService.retry(taskId)`—it uses repository overrides to reset failed/canceled tasks to `PENDING`, clear `error`/lease metadata, and let the TaskEngine reclaim the work—then `taskService.track(id)` again.
 
-Composite tasks are ordered by the sequence you pass to `CompositeTaskBuilder` or by using the `dependsOn`/`dependencies` array. Each step has a `classification` (matching a handler), an optional `name`, and `lock`/`dependsOn` metadata (`TaskStepSpecModel`). Use `TaskStepSpecBuilder.setAllowConcurrent(true)` to let compatible steps that share the same lock value run together; the default remains `false`. The engine still serializes context writes through the shared task-context lock so logs and results are persisted safely. Dependencies support either `<taskId>` or `<taskId>:<stepRef>` shorthand so you can mix tasks and steps as prerequisites.
+Composite tasks are ordered by the sequence you pass to `CompositeTaskBuilder` or by using `TaskModel.dependencies` on tasks and `TaskStepSpecModel.dependsOn` on steps. Each step has a `classification` (matching a handler), an optional `name`, and `lock`/`dependsOn` metadata (`TaskStepSpecModel`). Use `CompositeTaskBuilder.addStep("handler").setAllowConcurrent(true).build()` (a `TaskStepSpecBuilder`) to let compatible steps that share the same lock value run together; the default remains `false`. The engine still serializes context writes through the shared task-context lock so logs and results are persisted safely. Dependencies support either `<taskId>` or `<taskId>:<stepRef>` shorthand so you can mix tasks and steps as prerequisites.
 
 Task attempts are bounded by `maxAttempts` and `backoff` (configured via builders). The engine records each attempt and automatically escalates to `WAITING_RETRY`/`RUNNING` states; if a task exhausts retries, the service surfaces the final error via `TaskTracker.wait()` so your migration command can decide between retrying or aborting.
 
 ## Migration System
 
-`MigrationService` is the canonical upgrade runner. Use `MigrationService.migrateAdapters(adapters, config)` or `DecafCoreModule.migrate(config)` once your persistence layer is booted, but remember that live verification expects each migration to add a required column/property and backfill existing records before moving to the next version.
+`MigrationService` is the canonical upgrade runner. Use `MigrationService.migrateAdapters(adapters, config)` or boot a `MigrationService` and call `migrate()` once your persistence layer is booted. Live verification expects each migration to add a required column/property and backfill existing records before moving to the next version.
 
 ### Migration configuration reference
 
-`MigrationService` speaks the `MigrationConfig` / `PersistenceMigrationConfig` language:
+`MigrationService.migrateAdapters(adapters, cfg)` accepts `PersistenceMigrationConfig`: `toVersion`, `flavours`, `references`, `taskMode`, `includeGenericInTaskMode`, `taskService`, `handlers`, `versioning`, and `dryRun`. A booted `MigrationService` uses `MigrationConfig`, which uses `targetVersion` instead of `toVersion` and adds `persistMigrationSteps`, `persistenceFlavour`, and top-level `retrieveLastVersion`/`setCurrentVersion` handlers.
 
 - `persistMigrationSteps`: keep track of every migration run (defaults to `true`).
-- `persistenceFlavour`: restricts the execution plan to a single adapter flavour alias.
-- `targetVersion`: semver/string goal for this run (CLI defaults to `package.json.version`).
+- `persistenceFlavour`: restricts a booted `MigrationService` plan to a single adapter flavour alias; `migrateAdapters` filters with `flavours` (adapter aliases) instead.
+- `targetVersion` / `toVersion`: semver/string goal for this run (the CLI `--to` option maps to `toVersion`; migration tasks created from a booted service use `targetVersion`).
+- `references`: optional allow-list of migration references to run; unversioned migrations (no precedence) are included when named here.
+- `flavours`: (`migrateAdapters` only) optional adapter alias filter for the adapters passed to the call.
 - `taskMode`: when `true`, migrations are executed through the TaskService as `CompositeTask`s built per version. When `false`, `executeMigration` runs each migration inline.
 - `includeGenericInTaskMode`: set this to `true` to include generic migrations in multi-adapter task runs; it defaults to `false` for those runs and to `true` otherwise. An explicit value is forwarded to every selected adapter execution.
 - `retrieveLastVersion` / `setCurrentVersion`: asynchronous handlers so each migration scope can persist its own migration head. `retrieveLastVersion` is called prior to building the execution plan; `setCurrentVersion` runs after every successfully completed version (per task in task mode, once at the end in normal mode). When no `persistenceFlavour` is configured, handlers still run and receive `undefined` for the adapter argument.
@@ -552,27 +620,57 @@ handlers: {
 
 ### Version gating and lifecycle progression
 
-`MigrationService` consults `retrieveLastVersion` before building the execution plan so it always knows the persisted `currentVersion`. Only migrations whose normalized versions fall strictly greater than that value and less than or equal to the `targetVersion` (CLI `--to`) are scheduled, ensuring each run advances the system lifecycle. After every version completes successfully, `setCurrentVersion` records the new head so subsequent boots skip already applied hops; when the stored version already matches the target, the filtering logic yields an empty plan and the migration run is a no-op.
+`MigrationService` consults `retrieveLastVersion` before building the execution plan so it always knows the persisted `currentVersion`. Only migrations whose normalized versions fall strictly greater than that value and less than or equal to the target version (`targetVersion` on a booted service, or `toVersion` on `migrateAdapters`; CLI `--to`) are scheduled, ensuring each run advances the system lifecycle. After every version completes successfully, `setCurrentVersion` records the new head so subsequent boots skip already applied hops; when the stored version already matches the target, the filtering logic yields an empty plan and the migration run is a no-op.
 
 Use `MigrationService.migrateAdapters([nanoAdapter, typeormAdapter], config)` with `taskMode: true` and the appropriate handlers to queue each version with the TaskService, then call `migration.track()` to wait on each version.
 
 ### `@migration` metadata and precedence control
 
-Each migration class must be decorated with `@migration(...)`. The decorator accepts multiple overloads, but all forms populate the metadata that `MigrationService.sort()` uses to build a deterministic plan:
+Each migration class must be decorated with `@migration(...)`. The decorator accepts multiple overloads, but all forms populate the metadata that `MigrationService.sort()` uses to build a deterministic plan. Extend `AbsMigration<A>` (the abstract class) and implement `getQueryRunner`, `up`, `migrate`, and `down`:
 
 ```ts
+import {
+  AbsMigration,
+  ConnectionForAdapter,
+  migration,
+} from "@decaf-ts/core";
+import type { ContextOf, ContextualArgs } from "@decaf-ts/core";
+import { RamAdapter, RamFlavour } from "@decaf-ts/core/ram";
+
 @migration("1.1.0-add-isActive", {
   precedence: "1.1.0",
-  flavour: "nano",
-  rules: [
-    async (_, adapter) => Boolean(await adapter.exists("user")),
-  ],
+  flavour: RamFlavour,
+  rules: [async () => true],
 })
-export class AddIsActiveMigration implements Migration<any, NanoAdapter> { ... }
+export class AddIsActiveMigration extends AbsMigration<RamAdapter> {
+  protected getQueryRunner(conn: ConnectionForAdapter<RamAdapter>) {
+    return conn;
+  }
+
+  async up(
+    qr: ConnectionForAdapter<RamAdapter>,
+    adapter: RamAdapter,
+    ...args: ContextualArgs<ContextOf<RamAdapter>>
+  ): Promise<void> {}
+
+  async migrate(
+    qr: ConnectionForAdapter<RamAdapter>,
+    adapter: RamAdapter,
+    ...args: ContextualArgs<ContextOf<RamAdapter>>
+  ): Promise<void> {
+    // persist or backfill records through qr / adapter
+  }
+
+  async down(
+    qr: ConnectionForAdapter<RamAdapter>,
+    adapter: RamAdapter,
+    ...args: ContextualArgs<ContextOf<RamAdapter>>
+  ): Promise<void> {}
+}
 ```
 
 - `reference`: required string used for logging, dependency hints, and version normalization (typically the semver value).
-- `precedence`: optional hint that can be a `Migration` constructor, string token, or object referencing another migration. `MigrationService.extractPrecedenceTokens` reads it to break ties when migrations share the same version and flavour; use it to force ordering between otherwise identical migrations.
+- `precedence`: optional hint that can be a `Migration` constructor, string token, or object referencing another migration. It is also accepted positionally as `@migration(reference, precedence, flavour)`. `MigrationService.extractPrecedenceTokens` reads explicit precedence to break ties when migrations share the same version and flavour; use it to force ordering between otherwise identical migrations. With no precedence, the migration is still registered and can be run by naming it in `references`, but it is excluded from automatic versioned plans.
 - `flavour`: optional adapter flavour alias (e.g., `"nano"`, `"type-orm"`). Migrations are only considered when `targetFlavour` matches or (when `includeGeneric` is `true`) when a generic migration declares `DefaultFlavour`.
 - `rules`: optional array of async predicates `(qr, adapter, ctx)` that gate whether the migration should run. If any rule returns `false`, the migration is skipped.
 
@@ -584,14 +682,14 @@ export class AddIsActiveMigration implements Migration<any, NanoAdapter> { ... }
 
 In **normal mode**, `migrateNormally` executes each migration with `executeMigration`. After the last migration succeeds, `setCurrentVersion` is invoked once with the last version so the next boot knows where to resume.
 
-In **task mode**, `migrateViaTasks` uses `MigrationTaskBuilder` (a `CompositeTaskBuilder` wrapper) to queue one `TaskModel` per version. Each queued task depends on the previous one (the CLI attaches the dependency chain automatically), and `MigrationService.track()` waits for the `TaskTracker` of each version to finish. Immediately after each task resolves, `track()` calls `setCurrentVersion` for that version (using `this.queuedTaskChain` to map task IDs to versions). This per-version update ensures that, after a crash, re-running the CLI will call `retrieveLastVersion` and resume at the correct position.
+In **task mode**, `migrateViaTasks` uses `MigrationTaskBuilder` (a `CompositeTaskBuilder` wrapper) to queue one `TaskModel` per version. `migrateViaTasks` chains each queued task's `dependencies` to the previously created task, and `MigrationService.track()` waits for the `TaskTracker` of each version to finish. Immediately after each task resolves, `track()` calls `setCurrentVersion` for that version (using `this.queuedTaskChain` to map task IDs to versions). This per-version update ensures that, after a crash, re-running the CLI will call `retrieveLastVersion` and resume at the correct position.
 
 By design `setCurrentVersion` executes only after a version completely finishes: inline (`taskMode: false`) runs update at the end of the migration batch, and task mode updates after every `CompositeTask`. That means the recorded `currentVersion` always equals the last fully successful hop, so `retrieveLastVersion` can skip already applied versions and start at the next semantic bump. If a version fails mid-task, the version does not advance, and rerunning `MigrationService.retry()` or re-launching the CLI will re-queue the failed version before moving on.
 
 If a task fails or is canceled, call `MigrationService.retry(taskId)`:
 
 1. `retry` checks for explicit IDs, pending context IDs (`Context.pending(PersistenceKeys.MIGRATION)`), or the queued chain.
-2. It queries the TaskRepository (with `ignoreHandlers: true`) and rewrites the `TaskModel` to `status = PENDING`, clears `error`, `leaseOwner`, and timestamps so the TaskEngine can reclaim it.
+2. It queries the TaskRepository (with `ignoreHandlers: true`), skips tasks that are not `FAILED`/`CANCELED`, and rewrites the `TaskModel` to `status = PENDING`, clearing `error`, `nextRunAt`, `scheduledTo`, `leaseOwner`, and `leaseExpiry` so the TaskEngine can reclaim it.
 
 If you want to rerun an entire migration from scratch, omit `taskIds` and let `retry()` call `migrateViaTasks` again.
 
@@ -611,7 +709,7 @@ const users = await userRepo.findBy('email', 'test@example.com');
 const user = await userRepo.findOneBy('username', 'jdoe');
 
 // List records ordered by a key
-const sortedUsers = await userRepo.listBy('createdAt', OrderDirection.DESC);
+const sortedUsers = await userRepo.listBy('createdAt', OrderDirection.DSC);
 ```
 
 ### Partial Match Search
@@ -624,7 +722,7 @@ The `find` and `page` methods support partial matching (starts-with) on default 
 const users = await userRepo.find('john');
 
 // You can also specify the sort order
-const sortedUsers = await userRepo.find('john', OrderDirection.DESC);
+const sortedUsers = await userRepo.find('john', OrderDirection.DSC);
 ```
 
 ### Aggregations
@@ -633,7 +731,7 @@ Perform calculations directly on your data:
 
 ```typescript
 const totalUsers = await userRepo.countOf();
-const activeUsersCount = await userRepo.countOf('isActive'); // Counts where isActive is truthy
+const usersWithActiveFlag = await userRepo.countOf('isActive'); // COUNT(field): records where isActive is defined (non-null)
 
 const maxAge = await userRepo.maxOf('age');
 const minAge = await userRepo.minOf('age');
@@ -692,7 +790,64 @@ Easily paginate through your data, including partial match searches:
 const page1 = await userRepo.page('search term', OrderDirection.ASC, { limit: 10, offset: 1 });
 
 // Paginate ordered by a specific key without filtering
-const page2 = await userRepo.paginateBy('createdAt', OrderDirection.DESC, { limit: 20, offset: 2 });
+const page2 = await userRepo.paginateBy('createdAt', OrderDirection.DSC, { limit: 20, offset: 2 });
 
 console.log(`Page ${page1.current} of ${page1.total}`);
 ```
+
+## FAQ and Known Issues
+
+### Which imports come from subpaths?
+
+`@decaf-ts/core` re-exports the framework core (models/decorators, repositories, services, query, persistence, migrations, tasks, utils). The concrete runtimes and worker engine are separate entrypoints:
+
+- `@decaf-ts/core/ram` exports `RamAdapter` and `RamFlavour`, and calls `RamAdapter.decoration()` and `Adapter.setCurrent("ram")` when loaded.
+- `@decaf-ts/core/fs` exports `FilesystemAdapter` and its helpers, and sets the current alias to `"fs"` when loaded.
+- `@decaf-ts/core/tasks` exports the task models/builders/engine, and `@decaf-ts/core/workers` exports the worker-thread `TaskEngine`.
+- `@decaf-ts/core/migrations` exports `MigrationService`, `AbsMigration`, `@migration`, versioning, and task helpers.
+
+### Why does `Repository.forModel` throw "No registered persistence adapter"?
+
+The adapter must be constructed and initialized first, and its alias/flavour must match `@uses(...)` on the model or `Adapter.currentFlavour`. `new Adapter(...)` also registers in a global cache, so constructing a second adapter with the same alias throws `already registered`; pass a distinct alias when you need parallel instances.
+
+### Why do `find()` and `page()` throw "No default query attributes defined"?
+
+`find(value)` and `page(value, ...)` build a starts-with `OR` over attributes marked with `@defaultQueryAttr()`. Decorate at least one field (for example `@defaultQueryAttr() @column() name!: string;`) or use `findBy`/`select()`.
+
+### What is the difference between `@query()` and `@prepared()`?
+
+- `@query()` rewrites a repository method proxy from the method name following the `MethodQueryBuilder` convention: `findBy<Field>`, `pageBy<Field>`, `countBy<Field>`, `sumBy`, `avgBy`, `minBy`, `maxBy`, `distinctBy`, `groupBy`, `existsBy`, and `existsNotBy`, with `And`/`Or`/comparison suffixes and optional `Select`/`OrderBy`/`Limit`/`Offset` clauses. The method body is replaced, so use a placeholder body that throws `UnsupportedError`.
+- `@prepared()` only marks a method as a named prepared statement; its body executes normally. Inside it use `logCtx(...)`, build a `select()` statement, and forward `ctxArgs`. Call it directly or via `repo.statement("name", ...args)`.
+
+`ModelService` does not route its built-in `findBy`/`countOf` helpers into custom `@query()` methods; call `service.repo.yourMethod(...)` or `service.query("yourMethod", ...args)`.
+
+### How do I pass context through nested calls?
+
+Every repository/service method accepts optional trailing contextual args. Public methods are typed `MaybeContextualArg<C>`; protected/internal helpers use `ContextualArgs<C>` and call `logCtx(...)` first. When one `@transactional()` method calls another, forward the trailing `...args` (including the context) so the same `ContextLock` is reused; dropping it starts a new transaction. Or use the logger returned by `logCtx(...)` instead of `console.*`.
+
+### Why does `OrderDirection.DESC` not compile?
+
+The enum members are `OrderDirection.ASC` (`"asc"`) and `OrderDirection.DSC` (`"desc"`). String directions such as `"asc"`/`"desc"` are accepted by `Statement.orderBy` and normalized.
+
+### Why does a relation/ownership decorator not behave as expected?
+
+Flavour overrides are applied when the model is decorated. Import the adapter module and run its decoration (for example `import "@decaf-ts/core/ram"` or an adapter package entrypoint that calls `Adapter.setCurrent` + `Adapter.decoration()`) before importing model modules that declare `@uses(...)`. Adapter packages own their flavour overrides in their `static decoration()`; do not re-register them in application code.
+
+### Why does `countOf` return a different number from a truthy filter?
+
+`countOf()` counts all records (`COUNT(*)`); `countOf(field)` counts records whose field is defined/non-null (`COUNT(field)`), not records where the value is truthy. Use `select().where(Condition.attr("active").eq(true)).execute()` or a `count()` statement for filtered counts.
+
+### Why does a transaction not start / why does it throw UnsupportedError?
+
+`maxConcurrentTransactions` on `AdapterFlags` defaults to `-1` (no limit, default lock is effectively a no-op). Setting it to `0` disables transactions: every `@transactional()` call throws `UnsupportedError`. A positive limit gates concurrent transactions with a shared semaphore. Import `@transactional` from `@decaf-ts/core`, never from `@decaf-ts/transactional-decorators`.
+
+### Why does the worker-thread engine fail to start?
+
+- `workerPool.size` must match `concurrency` when `workerPool` is configured.
+- `workerAdapter` is required alongside `workerPool`; the supplied `adapterClass` must match the export name of the adapter module (use `"FilesystemAdapter"` for `@decaf-ts/core/fs`). The default `WorkThreadEnvironment` in this revision declares `"FsAdapter"`, which does not match the exported name, so set `adapterClass` explicitly.
+- `workerPool.entry` must point to the core worker entry script (for the CJS build: `node_modules/@decaf-ts/core/lib/cjs/workers/workerThread.cjs`), not an application file.
+- Register task handlers by importing their module in the worker via `workerPool.modules.imports` or `workerAdapter.modules.imports`; the adapter module and imports are loaded in that order.
+
+### Known source gap: ModelBuilder persistence extensions
+
+In this revision, `core/src/overrides/ModelBuilder.ts` declares `ModelBuilder` extension methods such as `table`, `column`, `createdBy`, relation helpers, and `noValidateOn*`, but the core package does not install runtime implementations for them (`ModelBuilder.builder().table` is `undefined`). Until that is implemented, define persistence metadata with decorators (or the validation-only builder methods such as `string`, `number`, `required`, and `listOf`).

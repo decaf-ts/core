@@ -50,8 +50,8 @@ The following npm scripts are available for development:
 - `postinstall` - will run only on the first installation to trigger the dep update. Will self-delete;
 - `flash-forward` - updates all dependencies. Take care, This may not be desirable is some cases;
 - `reset` - updates all dependencies. Take care, This may not be desirable is some cases;
-- `build` - builds the code (via gulp `gulpfile.js`) in development mode (generates `lib` and `dist` folder);
-- `build:prod` - builds the code (via gulp `gulpfile.js`) in production mode (generates `lib` and `dist` folder);
+- `build` - builds the code (via `build-scripts --dev`) in development mode (generates `lib` and `dist` folder);
+- `build:prod` - builds the code (via `build-scripts --prod`) in production mode (generates `lib` and `dist` folder);
 - `test` - default project test script, defaults to `test:unit`;
 - `test:unit` - runs unit tests;
 - `test:integration` - runs it tests;
@@ -89,17 +89,18 @@ Please configure your IDE to recognize these files and perform automatic validat
 
 Preconfigured Jest based testing:
 
-- `npm run test` - default repository test script. defaults to `test:unit`;
+- `npm run test` - default repository test script (runs build + jest with coverage);
 - `npm run test:unit` - unit tests under the `tests/unit` folder without coverage;
-- `npm run test:all` - include a dist/bundle test under `tests/bundling` (helps with circular dependencies dist test);
-- `npm run test:bundling` - integration tests under the `tests/integration` folder;
-- `npm run test:circular` - stores coverage results under `workdocs/coverage`;
-- `npm run coverage` - stores coverage & test reports under `workdocs/reports`;
+- `npm run test:integration` - integration tests under the `tests/integration` folder;
+- `npm run test:e2e` - end-to-end tests under the `tests/e2e` folder;
+- `npm run test:all` - runs all tests under `tests/` (unit, integration, e2e);
+- `npm run test:circular` - runs `dpdm` circular-dependency analysis against `./src/index.ts`;
+- `npm run coverage` - runs all tests with the coverage/reporting config and writes reports under `workdocs/reports`;
 - Coverage and test results will become part of exported docs;
 - ignores `cli.ts` from coverage since that is an executable file;
-- uses `jest.config.ts` as its base config;
-- uses `workdocs/reports/jest.coverage.config.ts` as its base config;
-- defines the coverage threshold in `workdocs/reports/jest.coverage.config.ts`;
+- uses `jest.config.cjs` as its base config;
+- uses `workdocs/reports/jest.coverage.config.cjs` as its base config;
+- defines the coverage threshold in `workdocs/reports/jest.coverage.config.cjs`;
 
 ## Documentation
 
@@ -109,7 +110,7 @@ There are 3 steps in generating the documentation (automated in CI):
 
 - `npm run drawings` - generates png files from each drawing in the `workdocs/drawings` folder and moves them to the `workdocs/resources` folder (requires Docker);
 - `npm run uml` - generates png files from each PlantUML diagram in the `workdocs/uml` folder and moves them to the `workdocs/resources` folder (requires Docker);
-- `npm run docs` - this has several stages, defined under the `gulp docs` (gulpfile.js):
+- `npm run docs` - this has several stages, defined by `build-scripts --docs`:
   - compiles the Readme file via md compile:
     - enables keeping separate files for sections that are then joined into a single file;
     - Allows keeping specific files in the jsdoc tutorial folder so they show up on their own menu;
@@ -204,19 +205,18 @@ core
 │   .gitignore                      <-- Defines files ignored to git
 │   .gitlab-ci.yml                  <-- CI behaviour for gitlab
 │   .npmignore                      <-- Defines files ignored by npm
-│   .nmprc                          <-- Defines the Npm registry for this package
-│   .nmptoken                       <-- Defines access token for the Npm registry for this package
+│   .npmrc                          <-- Defines the Npm registry for this package
+│   .npmtoken                       <-- Defines access token for the Npm registry for this package
 │   .prettierrc                     <-- style definitions for the project
 │   .snyk                           <-- vulnerability scan (via snyk) config
 │   .token                          <-- token for dependencies in private registries
-│   .eslint.config.js               <-- linting for the project
-│   gulpfile.js                     <-- Gulp build scripts. used for building na other features (eg docs)
-│   jest.config.ts                  <-- Tests Configuration file
-│   LICENCE.md                      <-- Licence disclamer
+│   eslint.config.js                <-- linting for the project
+│   jest.config.cjs                 <-- Tests Configuration file
+│   LICENSE.md                      <-- License disclaimer
 │   package.json
 │   package-lock.json
 │   README.md                       <-- Readme File dynamically compiled from 'workdocs' via the 'docs' npm script
-│   tsconfig.json                   <-- Typescript config file. Is overriden in 'gulpfile.js'
+│   tsconfig.json                   <-- Typescript config file
 │
 └───.github
 │   │   ...                         <-- github workflows and templates
@@ -244,21 +244,20 @@ core
 │   │   ...                         <-- Source code for this repository
 │
 └───tests
-│   │───bundling                    <-- Tests the result of the produced bundle
 │   │───unit                        <-- Unit tests
-│   └───integration                 <-- Integration tests
+│   │───integration                 <-- Integration tests
+│   └───e2e                         <-- End-to-end tests
 │
 └───workdocs                        <-- Folder with all pre-compiled documentation
     │───assets                      <-- Documentation asset folder
     │───confluence                  <-- folder containing specific documentation to be synced with a confluence page
     │───drawings                    <-- Drawio drawings that are converted to the resources folder dynamically
-    │───prompts                     <-- Used AI prompts (great for documentation and testing)
     │───reports                     <-- Folder storing generated content (compiled uml, drawio, test reports, etc)
     │   └───coverage                <-- Auto generated coverage results (report ready html)
     │   └───data                    <-- folder used as temp while genrating reports wiht attachements
     │   └───html                    <-- test results (jest-html-reporters) complete test report with attachements
     │   └───junit                   <-- test results (junit xml)
-    │   └───jest.coverage.config.ts <-- jest config collecting coverage and exporting test results (extends base config)
+    │   └───jest.coverage.config.cjs <-- jest config collecting coverage and exporting test results (extends base config)
     │───resources                   <-- Folder storing generated content (compiled uml, drawio, etc)
     │───tutorials                   <-- Tutorial folder (will show up on tutorial section in generated documentation)
     │───uml                         <-- folder containing puml files to be compiled along with the documentation
@@ -302,7 +301,7 @@ Common commands for builds, tests, and documentation generation are available in
  - Jest integration:
    - `tests/Unit Tests` - Runs all unit tests (analog to `test:unit`)
    - `tests/Integration Tests` - Runs all integration tests (analog to `test:integration`)
-   - `tests/Bundling Tests` - Runs the dist and bundling tests (analog to `test:bundling`)
+   - `tests/E2E Tests` - Runs all end-to-end tests (analog to `test:e2e`)
    - `All Tests` - Runs all tests (analog to `test:all`)
 
  - Node integration:
@@ -319,20 +318,8 @@ Common commands for builds, tests, and documentation generation are available in
 
 ## Considerations
 
-- Setup for node 20, but will work at least with 16;
-- Requires docker to build documentation (drawings and PlantUML)
-
-
-## Coding Principles
-
-- group similar functionality in folders (analog to namespaces but without any namespace declaration)
-- one class per file;
-- one interface per file (unless interface is just used as a type);
-- group types as other interfaces in a types.ts file per folder;
-- group constants or enums in a constants.ts file per folder;
-- group decorators in a decorators.ts file per folder;
-- always import from the specific file, never from a folder or index file (exceptions for dependencies on other packages)
-
+- Requires Node.js `>=20` (see `package.json` engines)
+- `npm run drawings` and `npm run uml` require Docker; `npm run docs` runs the `build-scripts` documentation pipeline
 
 
 ## Coding Principles

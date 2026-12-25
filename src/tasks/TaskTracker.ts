@@ -1,7 +1,7 @@
 import { Observer } from "../interfaces/Observer";
 import { TaskEventModel } from "./models/TaskEventModel";
 import { Model, ModelConstructor } from "@decaf-ts/decorator-validation";
-import { Logger, LogLevel } from "@decaf-ts/logging";
+import { Logger } from "@decaf-ts/logging";
 import { TaskEventType, TaskStatus } from "./constants";
 import {
   EventPipe,
@@ -9,7 +9,7 @@ import {
   LogPipeOptions,
   TaskProgressPayload,
 } from "./types";
-import { getLogPipe } from "./logging";
+import { getLogPipe, TaskLogTuple } from "./logging";
 import { TaskModel } from "./models/TaskModel";
 import { Context, EventIds } from "../persistence/index";
 import { TaskErrorModel } from "./models/TaskErrorModel";
@@ -81,16 +81,21 @@ export class TaskTracker<O = any>
     this.pipe(getLogPipe(log, opts));
   }
 
+  /**
+   * @description Subscribes a {@link LogPipe} to the tracker's raw task log entries.
+   * @summary Registers a pipe that only handles `LOG` events. Each payload entry is emitted as a raw five-element {@link TaskLogTuple} `[level, msg, meta, step, ts]`: array tuples are passed through unchanged, while persisted {@link TaskLogEntryModel} objects are converted without concatenating a timestamp prefix into the message (the step and `ts` remain separate positions). The pipe receives the full normalized tuple array via a single `pipe(normalized)` call.
+   * @param {LogPipe} pipe - The pipe invoked with the normalized task log tuples.
+   * @returns {void}
+   */
   logs(pipe: LogPipe) {
     this.pipe(async (evt: TaskEventModel) => {
       if (evt.classification !== TaskEventType.LOG) return;
       const raw = evt.payload ?? [];
-      const normalized = (raw as any[])
-        .map((entry) =>
-          Array.isArray(entry)
-            ? entry
-            : [entry.level, `${entry.ts} - ${entry.msg}`, entry.meta]
-        ) as [LogLevel, string, any][];
+      const normalized = (raw as any[]).map((entry) =>
+        Array.isArray(entry)
+          ? entry
+          : [entry.level, entry.msg, entry.meta, entry.step, entry.ts]
+      ) as TaskLogTuple[];
       await pipe(normalized);
     }, TaskEventType.LOG);
   }

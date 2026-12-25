@@ -495,6 +495,15 @@ export abstract class Adapter<
   }
 
   /**
+   * @description Registers a model constructor with the adapter
+   * @summary Hook invoked by the repository constructor when a repository is created for a model with this adapter. The base implementation is a no-op; adapters that prepare model-specific state, such as index declarations, override it to queue that work. Because registration happens before {@link Adapter.initialize}, overrides must tolerate an uninitialized adapter and defer work until initialization.
+   * @template M - The model type
+   * @param {Constructor<M>} model - The model constructor being registered by the repository
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  registerModel<M extends Model>(model: Constructor<M>): void {}
+
+  /**
    * @description Creates a sequence generator
    * @summary Factory method that creates a sequence generator for generating sequential values
    * @param {SequenceOptions} options - Configuration options for the sequence
@@ -940,6 +949,16 @@ export abstract class Adapter<
     model: Record<string, any>,
     ...args: ContextualArgs<CONTEXT>
   ): Promise<Record<string, any>>;
+
+  /**
+   * @description Indicates whether the adapter can enforce conditional updates atomically
+   * @summary Returns `false` by default. Adapters override this method to return `true` when their `update` path reads the authoritative stored record, evaluates the `CONDITIONAL_UPDATE_GUARD` context flag and persists the write atomically, for example under a per-table lock or via compare-and-swap, throwing a `ConflictError` when the guard rejects the write.
+   * @returns {boolean} `true` when `update` honors the `CONDITIONAL_UPDATE_GUARD` context flag atomically; `false` otherwise
+   * @memberOf module:core
+   */
+  supportsConditionalUpdate(): boolean {
+    return false;
+  }
 
   /**
    * @description Updates multiple records in the database

@@ -36,3 +36,26 @@ export class WorkerThreadGatedTask extends TaskHandler<GatedInput, string> {
     return "gate-open";
   }
 }
+
+
+@task("worker-thread-log-task")
+export class WorkerThreadLogTask extends TaskHandler<{ value?: number }, number> {
+  async run(input: { value?: number }, ctx: TaskContext): Promise<number> {
+    this.log.info("worker-this-log", { from: "this" });
+    ctx.logger.warn("worker-ctx-log", { from: "ctx" });
+    ctx.logger.error("worker-error-log", new Error("worker-boom"), {
+      extra: 9,
+    });
+    return input?.value ?? 7;
+  }
+}
+
+@task("worker-thread-truncate-task")
+export class WorkerThreadTruncateTask extends TaskHandler<void, number> {
+  async run(_input: void, ctx: TaskContext): Promise<number> {
+    for (let i = 0; i < 600; i += 1) {
+      ctx.logger.debug(`worker-trunc-${i}`);
+    }
+    return 600;
+  }
+}

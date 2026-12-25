@@ -4,13 +4,19 @@ import path from "node:path";
 import { Constructor, Decoration, propMetadata } from "@decaf-ts/decoration";
 import { Model } from "@decaf-ts/decorator-validation";
 import {
+  ConflictError,
+  NotFoundError,
   onCreate,
   onCreateUpdate,
   OperationKeys,
   PrimaryKeyType,
 } from "@decaf-ts/db-decorators";
 import { Dispatch } from "../persistence/Dispatch";
-import { PersistenceKeys } from "../persistence/constants";
+import {
+  CONDITIONAL_UPDATE_GUARD,
+  ConditionalUpdateGuard,
+  PersistenceKeys,
+} from "../persistence/constants";
 import {
   ContextualArgs,
   MaybeContextualArg,
@@ -613,6 +619,57 @@ export class FilesystemAdapter extends RamAdapter {
     return super.read(clazz, id, ...args);
   }
 
+  /**
+   * @description Updates an existing record in the filesystem-backed store
+   * @summary Updates a record with the specified ID in the given table. When the operation context carries a
+   * `CONDITIONAL_UPDATE_GUARD`, the update takes an atomic guarded path: it acquires the per-table lock, reads the
+   * authoritative stored record from disk, evaluates the guard, writes the new record to disk, refreshes the in-memory
+   * table entry and synchronizes indexes using the previously stored record. A missing record raises a `NotFoundError`
+   * and a rejected guard raises a `ConflictError` without modifying disk or memory; the lock is always released in a
+   * `finally` block. When no guard is present, the unguarded path delegates to {@link RamAdapter.update} and then
+   * persists the updated record and indexes.
+   * @template M - The model type being updated
+   * @param {Constructor<M>} clazz - The model constructor whose table holds the record
+   * @param {PrimaryKeyType} id - The unique identifier of the record to update
+   * @param {Record<string, any>} model - The new record data
+   * @param {...ContextualArgs<RamContext>} args - Contextual arguments; the context may carry a `CONDITIONAL_UPDATE_GUARD` predicate
+   * @return {Promise<Record<string, any>>} A promise that resolves to the updated record
+   * @throws {NotFoundError} If the stored record does not exist on disk during a guarded update
+   * @throws {ConflictError} If a conditional update guard is present and returns `false` for the stored record
+   * @mermaid
+   * sequenceDiagram
+   *   autonumber
+   *   participant Caller
+   *   participant FsAdapter as FilesystemAdapter
+   *   participant Disk as Filesystem
+   *   participant Memory as In-Memory Table
+   *
+   *   Caller->>FsAdapter: update(clazz, id, model, ...args)
+   *   FsAdapter->>FsAdapter: ensureReady()
+   *   alt Guard present
+   *     FsAdapter->>FsAdapter: lock.acquire(tableName)
+   *     FsAdapter->>Disk: readFile(recordPath)
+   *     alt Record missing (ENOENT)
+   *       FsAdapter-->>Caller: throw NotFoundError
+   *     else Record found
+   *       FsAdapter->>FsAdapter: guard(stored)
+   *       alt Guard returns false
+   *         FsAdapter-->>Caller: throw ConflictError
+   *       else Guard allows update
+   *         FsAdapter->>Disk: writeRecord(model)
+   *         FsAdapter->>Memory: set(id, model)
+   *         FsAdapter->>Disk: syncIndexesForWrite(previous: stored)
+   *         FsAdapter-->>Caller: model
+   *       end
+   *     end
+   *     FsAdapter->>FsAdapter: lock.release(tableName) in finally
+   *   else Unguarded path
+   *     FsAdapter->>FsAdapter: super.update(clazz, id, model, ...args)
+   *     FsAdapter->>Disk: writeRecord(record)
+   *     FsAdapter->>Disk: syncIndexesForWrite(previous: memory record)
+   *     FsAdapter-->>Caller: record
+   *   end
+   */
   override async update<M extends Model>(
     clazz: Constructor<M>,
     id: PrimaryKeyType,
@@ -620,7 +677,52 @@ export class FilesystemAdapter extends RamAdapter {
     ...args: ContextualArgs<RamContext>
   ): Promise<Record<string, any>> {
     await this.ensureReady();
+    const { log, ctx } = this.logCtx(args, this.update);
     const tableName = Model.tableName(clazz);
+    const guard = (ctx as any)?.getOrUndefined?.(
+      CONDITIONAL_UPDATE_GUARD
+    ) as ConditionalUpdateGuard | undefined;
+    if (guard) {
+      log.debug(
+        `conditionally updating record in table ${tableName} with id ${id}`
+      );
+      await this.lock.acquire(tableName);
+      try {
+        const filePath = this.recordPath(tableName, id);
+        let stored: Record<string, any>;
+        try {
+          const raw = await this.fs.readFile(filePath, "utf8");
+          stored = (JSON.parse(raw) as StoredRecord).record;
+        } catch (e: any) {
+          if (e?.code === "ENOENT")
+            throw new NotFoundError(
+              `Record with id ${id} not found in table ${tableName}`
+            );
+          throw e;
+        }
+        if (!guard(stored))
+          throw new ConflictError(
+            `Conditional update failed for record with id ${id} in table ${tableName}`
+          );
+        await this.writeRecord(tableName, id, model);
+        let table = this.client.get(tableName);
+        if (!table) {
+          table = new Map();
+          this.client.set(tableName, table);
+        }
+        table.set(id as any, model);
+        await this.syncIndexesForWrite(
+          clazz,
+          tableName,
+          id,
+          model,
+          stored
+        );
+        return model;
+      } finally {
+        this.lock.release(tableName);
+      }
+    }
     const previous = this.client.get(tableName)?.get(id as any);
     const record = await super.update(clazz, id, model, ...args);
     await this.writeRecord(tableName, id, record);

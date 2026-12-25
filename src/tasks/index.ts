@@ -12,6 +12,8 @@ export * from "./CleanUpTask";
 export * from "./constants";
 export * from "./decorators";
 export * from "./logging";
+export * from "./ambient";
+export * from "./CompositeTaskHandler";
 export * from "./TaskContext";
 export * from "./TaskEngine";
 export * from "./TaskEventBus";

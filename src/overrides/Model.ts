@@ -1,7 +1,5 @@
 import { Constructor } from "@decaf-ts/decoration";
-import { OperationKeys } from "@decaf-ts/db-decorators";
 import "@decaf-ts/decorator-validation";
-import { ModelErrorDefinition } from "@decaf-ts/decorator-validation";
 import { SequenceOptions } from "../interfaces/SequenceOptions";
 import type { ExtendedRelationsMetadata } from "../model/types";
 import { IndexMetadata } from "../repository/types";
@@ -56,10 +54,6 @@ declare module "@decaf-ts/decorator-validation" {
       m: Constructor<M> | M,
       prop: keyof M
     ): boolean;
-
-    function createdBy<M extends Model>(m: Constructor<M> | M): keyof M;
-
-    function updatedBy<M extends Model>(m: Constructor<M> | M): keyof M;
 
     function defaultQueryAttributes<M extends Model>(
       m: Constructor<M> | M,
@@ -128,28 +122,9 @@ declare module "@decaf-ts/decorator-validation" {
       model: Constructor<M> | M,
       prop: keyof M
     ): string;
-    function nonValidatableFor<M extends Model<boolean>>(
-      m: Constructor<M> | M,
-      op: OperationKeys.CREATE | OperationKeys.UPDATE | string
-    ): string[];
-    function validateOn<M extends Model<boolean>>(
-      m: Constructor<M> | M,
-      op: OperationKeys.CREATE | OperationKeys
-    ): M extends Model<true>
-      ? Promise<ModelErrorDefinition | undefined>
-      : ModelErrorDefinition | undefined;
-
     function generatedBySequence<M extends Model>(
       model: M | Constructor<M>,
       prop?: keyof M
     ): boolean;
   }
-
-  // export interface Model {
-  //   hasErrorsOn<M extends Model<boolean>>(
-  //     op: OperationKeys.CREATE | OperationKeys.UPDATE | string
-  //   ): M extends Model<true>
-  //     ? Promise<ModelErrorDefinition | undefined>
-  //     : ModelErrorDefinition | undefined;
-  // }
 }

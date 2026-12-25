@@ -221,9 +221,52 @@ describe("TaskTracker hooks", () => {
       any
     ][];
     expect(normalizedLogs[0][0]).toBe(LogLevel.warn);
-    expect(normalizedLogs[0][1]).toContain("persisted object log");
-    expect(normalizedLogs[0][1]).toContain(" - ");
+    expect(normalizedLogs[0][1]).toBe("persisted object log");
+    expect(normalizedLogs[0][1]).not.toContain(" - ");
     expect(normalizedLogs[0][2]).toEqual(objectEntry.meta);
+    expect(normalizedLogs[0][3]).toBeUndefined();
+    expect(normalizedLogs[0][4]).toEqual(objectEntry.ts);
     expect(normalizedLogs[1]).toBe(tupleEntry);
+  });
+
+  it("emits raw five-element tuples preserving step and timestamp without prefixing the message", async () => {
+    const bus = new TaskEventBus();
+    const task = createTask();
+    const tracker = new TaskTracker(bus, task);
+    const ts = new Date("2026-02-03T04:05:06.000Z");
+    const logConsumer = jest.fn();
+    tracker.logs(async (logs) => logConsumer(logs));
+    const logEvt = new TaskEventModel({
+      taskId: task.id,
+      classification: TaskEventType.LOG,
+      payload: [
+        [LogLevel.info, "step log", { channel: "stdout" }, 2, ts],
+        {
+          level: LogLevel.error,
+          ts,
+          msg: "model log",
+          meta: { error: { name: "Error", message: "boom" } },
+          step: 1,
+        },
+      ],
+    });
+    await tracker.refresh(logEvt, new Context());
+
+    const normalizedLogs = logConsumer.mock.calls[0][0] as any[];
+    expect(normalizedLogs[0]).toEqual([
+      LogLevel.info,
+      "step log",
+      { channel: "stdout" },
+      2,
+      ts,
+    ]);
+    expect(normalizedLogs[1]).toEqual([
+      LogLevel.error,
+      "model log",
+      { error: { name: "Error", message: "boom" } },
+      1,
+      ts,
+    ]);
+    expect(String(normalizedLogs[1][1])).not.toContain("2026");
   });
 });

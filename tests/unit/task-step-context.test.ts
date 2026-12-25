@@ -83,13 +83,26 @@ describe("TaskContext.forStep", () => {
     parent.logger.info("from task");
     b.logger.error("b failed", new Error("boom"), { extra: true });
 
-    const flushed = parent.logger.flush();
+    const flushed = parent.logger.flush() as any[];
     expect(flushed).toEqual([
-      [LogLevel.info, "from a", undefined, 0],
-      [LogLevel.warn, "from b", { some: "meta" }, 1],
-      [LogLevel.info, "from a nested", undefined, 0],
-      [LogLevel.info, "from task", undefined],
-      [LogLevel.error, "b failed", expect.any(Error), 1],
+      [LogLevel.info, "from a", undefined, 0, expect.any(Date)],
+      [LogLevel.warn, "from b", { some: "meta" }, 1, expect.any(Date)],
+      [LogLevel.info, "from a nested", undefined, 0, expect.any(Date)],
+      [LogLevel.info, "from task", undefined, undefined, expect.any(Date)],
+      [
+        LogLevel.error,
+        "b failed",
+        {
+          extra: true,
+          error: {
+            name: "Error",
+            message: "boom",
+            stack: expect.any(String),
+          },
+        },
+        1,
+        expect.any(Date),
+      ],
     ]);
   });
 

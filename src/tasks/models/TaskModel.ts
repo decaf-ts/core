@@ -15,7 +15,7 @@ import { TaskBackoffModel } from "./TaskBackoffModel";
 import { TaskStepSpecModel } from "./TaskStepSpecModel";
 import { TaskStepResultModel } from "./TaskStepResultModel";
 import { description, prop } from "@decaf-ts/decoration";
-import { serialize } from "@decaf-ts/db-decorators";
+import { readonly, serialize } from "@decaf-ts/db-decorators";
 import {
   column,
   createdAt,
@@ -41,6 +41,7 @@ export class TaskModel<INPUT = any, OUTPUT = any> extends Model {
 
   // required routing / identity
   @column()
+  @readonly("Task atomicity cannot be changed after creation")
   @required()
   @type(String)
   @option(TaskType)
@@ -49,6 +50,7 @@ export class TaskModel<INPUT = any, OUTPUT = any> extends Model {
   atomicity: TaskType = TaskType.ATOMIC; // atomic handler type OR "composite"
 
   @column()
+  @readonly("Task classification cannot be changed after creation")
   @required()
   @index([OrderDirection.ASC, OrderDirection.DSC])
   @description("Holds task classification - must match @task()")

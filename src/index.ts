@@ -6,6 +6,7 @@
  * It exports functionality from various submodules and sets up the injectable registry for repository decorators.
  */
 import "./overrides";
+import "./overrides/ModelBuilderExtensions";
 import { InjectablesRegistry } from "./repository/injectables";
 import { Injectables } from "@decaf-ts/injectable-decorators";
 import { Metadata } from "@decaf-ts/decoration";

@@ -99,6 +99,9 @@
     "test:e2e": "jest --testPathPatterns=\"/tests/(e2e)\" --passWithNoTests --detectOpenHandles",
     "test:all": "jest --testPathPatterns=\"/tests\" --passWithNoTests",
     "test:circular": "dpdm -T --no-warning --no-tree ./src/index.ts",
+    "bench:core": "node --expose-gc bench/run-core-bench.mjs",
+    "bench:core:check": "node --expose-gc bench/run-core-bench.mjs --check",
+    "bench:core:update": "node --expose-gc bench/run-core-bench.mjs --update",
     "coverage": "rimraf ./workdocs/reports/data/*.json && npm run test:all -- --coverage --config=./workdocs/reports/jest.coverage.config.cjs",
     "lint": "eslint .",
     "lint-fix": "eslint --fix .",
@@ -194,7 +197,9 @@
     "./lib/esm/repository/Repository.js",
     "./lib/cjs/repository/Repository.cjs",
     "./lib/esm/ram/index.js",
-    "./lib/cjs/ram/index.cjs"
+    "./lib/cjs/ram/index.cjs",
+    "./lib/esm/overrides/ModelBuilderExtensions.js",
+    "./lib/cjs/overrides/ModelBuilderExtensions.cjs"
   ],
   "overrides": {
     "@decaf-ts/decorator-validation": "$@decaf-ts/decorator-validation",

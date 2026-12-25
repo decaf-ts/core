@@ -73,10 +73,10 @@ function createConfig(
     leaseMs: 250,
     pollMsIdle: 5,
     pollMsBusy: 2,
-    logTailMax: 100,
+    logTailMax: 1000,
     streamBufferSize: 50,
-    maxLoggingBuffer: 200,
-    loggingBufferTruncation: 10,
+    maxLoggingBuffer: 400,
+    loggingBufferTruncation: 200,
     gracefulShutdownMsTimeout: 1000,
   };
 }
@@ -131,13 +131,17 @@ describe("TaskEngine composite logging + retry semantics", () => {
       expect(Step2.runs).toBe(2);
       expect(Step2.cacheByAttempt[1]).toBe(11);
 
-      expect((finished.logTail ?? []).length).toBeGreaterThan(0);
+      const tail = finished.logTail ?? [];
+      expect(tail.length).toBeGreaterThan(0);
       expect(
-        (finished.logTail ?? []).every((e) => typeof e.step === "number")
+        tail.every((e) => e.step === undefined || typeof e.step === "number")
       ).toBe(true);
-      const steps = new Set((finished.logTail ?? []).map((e) => e.step));
-      expect(steps.size).toBeGreaterThan(0);
+      expect(tail.find((e) => e.msg === "s1")?.step).toBe(0);
+      expect(tail.find((e) => e.msg === "s2")?.step).toBe(1);
+      const steps = new Set(tail.map((e) => e.step));
+      expect(steps.has(0)).toBe(true);
       expect(steps.has(1)).toBe(true);
+      expect(steps.has(undefined)).toBe(true);
 
       const eventsRepo = new (adapter.repository())(
         adapter,
@@ -166,6 +170,9 @@ describe("TaskEngine composite logging + retry semantics", () => {
       expect(persistedLogEntries.some((e) => typeof e.step === "number")).toBe(
         true
       );
+      expect(
+        persistedLogEntries.some((e) => e.step === undefined && e.msg?.includes?.("success"))
+      ).toBe(true);
     } finally {
       await engine.stop();
       Adapter.unregister(alias);

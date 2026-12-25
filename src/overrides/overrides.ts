@@ -1,5 +1,5 @@
 import { Constructor, Metadata } from "@decaf-ts/decoration";
-import { Model, ValidationKeys } from "@decaf-ts/decorator-validation";
+import { Model } from "@decaf-ts/decorator-validation";
 import { DBKeys, InternalError, OperationKeys } from "@decaf-ts/db-decorators";
 import { Adapter } from "../persistence/Adapter";
 
@@ -19,11 +19,26 @@ import { type Migration } from "../migrations/types";
   return Metadata["innerGet"](Symbol.for(TasksKey));
 }.bind(Metadata);
 
-(Metadata as any).taskFor = function taskFor(
+/**
+ * @description Resolves a registered task handler constructor by task type.
+ * @summary Looks up the handler registered for the given task type key in the
+ * task-handler metadata registry populated by `@task(...)`. The lookup is an
+ * own-property check (`Object.prototype.hasOwnProperty`), so inherited or
+ * prototype keys (for example `toString` or `__proto__`) are not resolved and
+ * yield `undefined`. This is the canonical lookup method; the former legacy
+ * lookup alias was removed.
+ * @param {string} type - The task type key provided to `@task(...)`.
+ * @returns {Constructor<TaskHandler<any, any>> | undefined} The registered task handler constructor, or `undefined` when `type` is not an own property of the task-handler metadata registry.
+ * @function taskHandlerFor
+ * @memberOf module:core
+ */
+(Metadata as any).taskHandlerFor = function taskHandlerFor(
   type: string
 ): Constructor<TaskHandler<any, any>> | undefined {
   const meta = Metadata.tasks();
-  return meta ? meta[type] : undefined;
+  return meta && Object.prototype.hasOwnProperty.call(meta, type)
+    ? meta[type]
+    : undefined;
 }.bind(Metadata);
 
 (Metadata as any).validationExceptions = function validationExceptions<
@@ -136,6 +151,18 @@ import { type Migration } from "../migrations/types";
   return Model.get(meta[tableName].name) as Constructor<M>;
 }.bind(Model);
 
+/**
+ * @description Resolves the `createdBy` property of a model.
+ * @summary Reads the `@createdBy()` metadata for a model and returns the
+ * property that stores the creating identity. This runtime function remains on
+ * `Metadata`; its ambient declaration moved from `Model` to `Metadata`.
+ * @template M The model type extending Model.
+ * @param {M | Constructor<M>} model - The model instance or constructor.
+ * @returns {string} The `createdBy` property key.
+ * @throws {InternalError} If the model has no `@createdBy()` metadata.
+ * @function createdBy
+ * @memberOf module:core
+ */
 (Metadata as any).createdBy = function createdBy<M extends Model>(
   model: M | Constructor<M>
 ): keyof M {
@@ -150,6 +177,18 @@ import { type Migration } from "../migrations/types";
   return meta;
 }.bind(Metadata);
 
+/**
+ * @description Resolves the `updatedBy` property of a model.
+ * @summary Reads the `@updatedBy()` metadata for a model and returns the
+ * property that stores the updating identity. This runtime function remains on
+ * `Metadata`; its ambient declaration moved from `Model` to `Metadata`.
+ * @template M The model type extending Model.
+ * @param {M | Constructor<M>} model - The model instance or constructor.
+ * @returns {string} The `updatedBy` property key.
+ * @throws {InternalError} If the model has no `@updatedBy()` metadata.
+ * @function updatedBy
+ * @memberOf module:core
+ */
 (Metadata as any).updatedBy = function updatedBy<M extends Model>(
   model: M | Constructor<M>
 ): keyof M {
@@ -214,34 +253,6 @@ import { type Migration } from "../migrations/types";
 ): string {
   return [Model.tableName(model), ...args].join("_");
 };
-
-(Model as any).versionOf = function versionOf<M extends Model>(
-  model: M
-): number {
-  const meta = Metadata.get(model.constructor as any) as any;
-
-  // Prefer persistent version if present (for `@version(true)` / `@persistentVersion()`).
-  const persistentMeta = meta?.[PersistenceKeys.PERSISTENT_VERSION];
-  const persistentProp =
-    persistentMeta && typeof persistentMeta === "object"
-      ? (Object.keys(persistentMeta)[0] as keyof M | undefined)
-      : undefined;
-
-  const versionMeta = meta?.[DBKeys.VERSION];
-  const versionProp =
-    versionMeta && typeof versionMeta === "object"
-      ? (Object.keys(versionMeta)[0] as keyof M | undefined)
-      : undefined;
-
-  const prop = (persistentProp ?? versionProp) as keyof M | undefined;
-  if (!prop)
-    throw new InternalError(`No version found for ${model.constructor.name}`);
-
-  const version = (model as any)[prop];
-  if (typeof version !== "number" || version < 1)
-    throw new InternalError(`Invalid version number: ${version}`);
-  return version;
-}.bind(Model);
 
 (Model as any).sequenceFor = function sequenceFor<M extends Model<boolean>>(
   model: Constructor<M> | M,
@@ -315,53 +326,3 @@ import { type Migration } from "../migrations/types";
   >;
 };
 
-/**
- * @description Merges two model instances into a new instance.
- * @summary Creates a new model instance by combining properties from an old model and a new model.
- * Properties from the new model override properties from the old model if they are defined.
- * @template {M} - Type extending Model
- * @param {M} oldModel - The original model instance
- * @param {M} model - The new model instance with updated properties
- * @return {M} A new model instance with merged properties
- */
-(Model as any).merge = function merge<M extends Model>(
-  oldModel: M,
-  newModel: M,
-  constructor?: Constructor<M>
-): M {
-  constructor = constructor || (oldModel.constructor as Constructor<M>);
-
-  const isListRelation = (clazz: Constructor<M>, key: string): boolean => {
-    try {
-      return !!Metadata.get(
-        clazz,
-        Metadata.key(ValidationKeys.REFLECT, key, ValidationKeys.LIST)
-      );
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    } catch (e: unknown) {
-      return false;
-    }
-  };
-
-  const extract = (model: M) =>
-    Object.entries(model).reduce((accum: Record<string, any>, [key, val]) => {
-      // `undefined` means "not provided": the current value is kept. Explicit
-      // `null` is handled below and clears the property.
-      if (typeof val !== "undefined") accum[key] = val;
-      return accum;
-    }, {});
-
-  const merged = new constructor(
-    Object.assign({}, extract(oldModel), extract(newModel))
-  );
-  // An explicit `null` in the new model clears the property (e.g. the task
-  // engine's `CLEARED`). For a list relation, `null` is equivalent to `[]`:
-  // adapter backends cannot always persist `null` for a collection.
-  for (const [key, val] of Object.entries(newModel)) {
-    if (val !== null) continue;
-    (merged as Record<string, any>)[key] = isListRelation(constructor, key)
-      ? []
-      : null;
-  }
-  return merged;
-}.bind(Model);

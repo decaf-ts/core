@@ -12,6 +12,8 @@ import { Dispatch } from "../persistence/Dispatch";
 import {
   Adapter,
   AdapterFlags,
+  CONDITIONAL_UPDATE_GUARD,
+  ConditionalUpdateGuard,
   PersistenceKeys,
   RawResult,
   Sequence,
@@ -147,7 +149,21 @@ export class RamAdapter extends Adapter<
     Record<string | number, Record<string, any>>
   > = {};
 
-  private lock: Lock;
+  /**
+   * @description Per-adapter lock guarding in-memory table mutations
+   * @summary Serializes table-level writes and reads. Exposed as `protected` so subclasses such as {@link FilesystemAdapter} can reuse the same critical section for their own atomic updates.
+   */
+  protected lock: Lock;
+
+  /**
+   * @description Indicates that the RAM adapter enforces conditional updates atomically
+   * @summary Always returns `true`. {@link RamAdapter.update} reads the `CONDITIONAL_UPDATE_GUARD` context flag and evaluates it against the stored record while holding the per-table lock, aborting the write with a `ConflictError` when the guard rejects it.
+   * @returns {boolean} Always `true`
+   * @memberOf module:core
+   */
+  override supportsConditionalUpdate(): boolean {
+    return true;
+  }
 
   /**
    * @description Indexes models in the RAM adapter
@@ -306,31 +322,47 @@ export class RamAdapter extends Adapter<
   /**
    * @description Updates an existing record in the in-memory storage
    * @summary Updates a record with the specified ID in the given table.
-   * This method acquires a lock to ensure thread safety, checks if the table and record exist,
-   * and updates the record with the new data.
-   * @param {string} tableName - The name of the table containing the record
-   * @param {string | number} id - The unique identifier of the record to update
+   * This method acquires the per-table lock to ensure thread safety, checks that the table and record exist,
+   * optionally evaluates the `CONDITIONAL_UPDATE_GUARD` stored in the operation context against the current stored record,
+   * and replaces the record with the new data. When a conditional guard rejects the update, the write is aborted with a
+   * `ConflictError`. The lock is always released in a `finally` block, including when the table or record is missing
+   * or the guard rejects the write.
+   * @template M - The model type being updated
+   * @param {Constructor<M>} clazz - The model constructor whose table holds the record
+   * @param {PrimaryKeyType} id - The unique identifier of the record to update
    * @param {Record<string, any>} model - The new record data
+   * @param {...ContextualArgs<RamContext>} args - Contextual arguments; the context may carry a `CONDITIONAL_UPDATE_GUARD` predicate
    * @return {Promise<Record<string, any>>} A promise that resolves to the updated record
+   * @throws {NotFoundError} If the table or the record does not exist
+   * @throws {ConflictError} If a conditional update guard is present and returns `false` for the stored record
    * @mermaid
    * sequenceDiagram
+   *   autonumber
    *   participant Caller
    *   participant RamAdapter
    *   participant Storage as In-Memory Storage
    *
-   *   Caller->>RamAdapter: update(tableName, id, model)
-   *   RamAdapter->>RamAdapter: lock.acquire()
+   *   Caller->>RamAdapter: update(clazz, id, model, ...args)
+   *   RamAdapter->>RamAdapter: lock.acquire(tableName)
    *   RamAdapter->>Storage: has(tableName)
    *   alt Table doesn't exist
    *     RamAdapter-->>Caller: throw NotFoundError
+   *   else
+   *     RamAdapter->>Storage: has(id)
+   *     alt Record doesn't exist
+   *       RamAdapter-->>Caller: throw NotFoundError
+   *     else
+   *       opt Guard present
+   *         RamAdapter->>RamAdapter: guard(stored)
+   *         alt guard returns false
+   *           RamAdapter-->>Caller: throw ConflictError
+   *         end
+   *       end
+   *       RamAdapter->>Storage: set(id, model)
+   *       RamAdapter-->>Caller: model
+   *     end
    *   end
-   *   RamAdapter->>Storage: has(id)
-   *   alt Record doesn't exist
-   *     RamAdapter-->>Caller: throw NotFoundError
-   *   end
-   *   RamAdapter->>Storage: set(id, model)
-   *   RamAdapter->>RamAdapter: lock.release()
-   *   RamAdapter-->>Caller: model
+   *   RamAdapter->>RamAdapter: lock.release(tableName) in finally
    */
   async update<M extends Model>(
     clazz: Constructor<M>,
@@ -338,23 +370,32 @@ export class RamAdapter extends Adapter<
     model: Record<string, any>,
     ...args: ContextualArgs<RamContext>
   ): Promise<Record<string, any>> {
-    const { log } = this.logCtx(args, this.update);
+    const { log, ctx } = this.logCtx(args, this.update);
     const tableName = Model.tableName(clazz);
     log.debug(`updating record in table ${tableName} with id ${id}`);
+    const guard = (ctx as any)?.getOrUndefined?.(
+      CONDITIONAL_UPDATE_GUARD
+    ) as ConditionalUpdateGuard | undefined;
 
     await this.lock.acquire(tableName);
-    if (!this.client.has(tableName))
-      throw new NotFoundError(`Table ${tableName} not found`);
-    if (!this.client.get(tableName)?.has(id as any)) {
-      this.lock.release(tableName);
-      throw new NotFoundError(
-        `Record with id ${id} not found in table ${tableName}`
-      );
-    }
+    try {
+      if (!this.client.has(tableName))
+        throw new NotFoundError(`Table ${tableName} not found`);
+      const table = this.client.get(tableName);
+      if (!table?.has(id as any))
+        throw new NotFoundError(
+          `Record with id ${id} not found in table ${tableName}`
+        );
+      if (guard && !guard(table.get(id as any) as Record<string, any>))
+        throw new ConflictError(
+          `Conditional update failed for record with id ${id} in table ${tableName}`
+        );
 
-    this.client.get(tableName)?.set(id as any, model);
-    this.lock.release(tableName);
-    return model;
+      table.set(id as any, model);
+      return model;
+    } finally {
+      this.lock.release(tableName);
+    }
   }
 
   /**

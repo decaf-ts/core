@@ -76,7 +76,7 @@ export type Repo<M extends Model<boolean>> = Repository<M, any>;
 
 /**
  * @description Core repository implementation for database operations on models on a table by table way.
- * @summary Provides CRUD operations, querying capabilities, and observer pattern implementation for model persistence.
+ * @summary Provides CRUD operations, querying capabilities, and observer pattern implementation for model persistence. When constructed with a model and an adapter, it invokes the adapter's optional `registerModel` hook (`adapter.registerModel(clazz)`) when the adapter provides it, so adapters can prepare model-specific state (for example, index declarations) before initialization. The call is guarded by a function check, preserving compatibility with older adapters and test doubles that do not implement `registerModel`.
  * @template M - The model type that extends Model.
  * @template Q - The query type used by the adapter.
  * @template A - The adapter type for database operations.
@@ -227,6 +227,14 @@ export class Repository<
       throw new UnsupportedError("Primary keys cannot contain undefined");
   }
 
+  /**
+   * @description Creates a new repository instance for a model
+   * @summary Initializes the repository, registers the repository for the model, and, when the adapter provides a `registerModel` method, invokes `adapter.registerModel(clazz)` so the adapter can prepare model-specific state such as index declarations. The hook is called only when `typeof adapter.registerModel === "function"`, preserving compatibility with older adapters and test doubles that do not implement it.
+   * @param {A} [adapter] - Optional adapter instance for database operations.
+   * @param {Constructor<M>} [clazz] - Optional constructor for the model class.
+   * @param {boolean} [force=false] - Whether to force overriding an existing repository registration for the model.
+   * @param {...any[]} [args] - Additional arguments for repository initialization.
+   */
   constructor(
     adapter?: A,
     clazz?: Constructor<M>,
@@ -242,6 +250,9 @@ export class Repository<
         const flavour = Metadata.get(clazz, DecorationKeys.FLAVOUR);
         if (flavour === DefaultFlavour) {
           uses(adapter.flavour)(clazz);
+        }
+        if (typeof adapter.registerModel === "function") {
+          adapter.registerModel(clazz);
         }
       }
     }

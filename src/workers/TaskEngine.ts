@@ -4,6 +4,7 @@ import { ContextOf } from "../persistence/types";
 import { LogLevel } from "@decaf-ts/logging";
 import { MaybeContextualArg } from "../utils/ContextualLoggedClass";
 import { InternalError } from "@decaf-ts/db-decorators";
+import { Lock } from "@decaf-ts/transactional-decorators";
 import { Constructor } from "@decaf-ts/decoration";
 import { PersistenceKeys, UUID } from "../persistence/index";
 
@@ -39,6 +40,7 @@ import {
   WorkThreadPoolConfig,
 } from "./types";
 import { TaskStateChangeError } from "../tasks/TaskStateChangeError";
+import { runWithTaskLogContext } from "../tasks/ambient";
 
 export class TaskEngine<A extends Adapter<any, any, any, any>> extends TE<
   A,
@@ -340,7 +342,8 @@ export class TaskEngine<A extends Adapter<any, any, any, any>> extends TE<
       void this.appendLog(job.ctx, job.task, msg.entries as WorkerLogEntry[])
         .then(([updated, entries]) => {
           job.task = updated;
-          return this.emitLog(job.ctx, job.task.id, entries);
+          if (entries.length)
+            return this.emitLog(job.ctx, job.task.id, entries);
         })
         .catch((err) => this.log.error(`Failed to append worker log`, err));
       return;
@@ -493,30 +496,43 @@ export class TaskEngine<A extends Adapter<any, any, any, any>> extends TE<
     return this.dispatchToWorker(classification, input, task, ctx);
   }
 
+  /**
+   * @description Executes a claimed task through the worker-aware engine path with correlated task logging.
+   * @summary Mirrors the base engine's execution contract for worker-pool engines: creates a task-scoped {@link TaskLogger} from a logger bound with `correlationId: `${task.id}|attempt:${task.attempt ?? 0}`` and the configured `loggingBufferTruncation`/`maxLoggingBuffer`, builds a {@link TaskContext} whose `pipe` appends and emits logs through {@link TaskEngine.appendLog}, whose `flush` binds `this.logger.flush(this.pipe)` to the context, and whose progress/heartbeat callbacks target the engine. For composite tasks it delegates to the composite handler; for regular tasks it invokes the handler (inline or dispatched to the worker pool) inside {@link runWithTaskLogContext} with the task logger and flush callback so handler `this.log` calls are captured. Before persisting retry/failure state and emitting engine-generated logs or status events, it flushes buffered logs to preserve chronological ordering; log persistence failures feed the engine's dropped-log accounting via `appendLog`. Worker log messages are only emitted when `appendLog` returns a non-empty entry list.
+   * @param {TaskModel} task - The claimed task to execute.
+   * @returns {Promise<void>} Resolves when the task outcome is persisted and emitted.
+   */
   protected override async executeClaimed(task: TaskModel): Promise<void> {
-    const { ctx, log } = (await this.logCtx([], task.classification, true)).for(
-      this.executeClaimed
-    );
+    const { ctx, log: engineLog } = (
+      await this.logCtx([], task.classification, true)
+    ).for(this.executeClaimed);
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const engine = this;
+    const taskLogBase = (engineLog.for as any)({
+      correlationId: `${task.id}|attempt:${task.attempt ?? 0}`,
+    });
+    const taskLogger = new TaskLogger(
+      taskLogBase,
+      this.config.loggingBufferTruncation,
+      this.config.maxLoggingBuffer,
+      undefined,
+      { taskId: task.id, attempt: task.attempt }
+    );
     const taskCtx = TaskEngine.createTaskContext(ctx, {
       taskId: task.id,
-      logger: new TaskLogger(
-        log,
-        this.config.streamBufferSize,
-        this.config.maxLoggingBuffer
-      ),
+      stepWriteLock: new Lock(),
+      logger: taskLogger,
       attempt: task.attempt,
-      resultCache: {},
+      resultCache: { "task.attempt": task.attempt },
       pipe: async function (this: TaskContext, ...args: any[]): Promise<void> {
         const normalized = engine.normalizePipeArgs(args);
         if (!normalized.length) return;
         const [updated, logs] = await engine.appendLog(this, task, normalized);
         Object.assign(task, updated);
-        await engine.emitLog(this, task.id, logs);
+        if (logs.length) await engine.emitLog(this, task.id, logs);
       },
-      flush: async () => {
-        await taskCtx.logger.flush(taskCtx.pipe);
+      flush: async function (this: TaskContext) {
+        await this.logger.flush(this.pipe);
       },
       progress: async (data: any) => {
         await this.emitProgress(taskCtx, task.id, data);
@@ -532,13 +548,14 @@ export class TaskEngine<A extends Adapter<any, any, any, any>> extends TE<
         }
       },
     });
+    const log = taskCtx.logger;
 
     await this.emitStatus(taskCtx, task, TaskStatus.RUNNING);
 
     try {
       let output: any;
       if (task.atomicity === TaskType.COMPOSITE) {
-        output = await this.runComposite(task, taskCtx);
+        output = await this.compositeHandler.runComposite(task, taskCtx);
         try {
           task = await this.tasks.read(task.id, taskCtx);
         } catch {
@@ -550,11 +567,9 @@ export class TaskEngine<A extends Adapter<any, any, any, any>> extends TE<
         }
       } else {
         log.debug(`dispatching handler for ${task.id}`);
-        output = await this.invokeHandler(
-          task.classification,
-          task.input,
-          task,
-          taskCtx
+        output = await runWithTaskLogContext(
+          { logger: taskCtx.logger, flush: () => taskCtx.flush() },
+          () => this.invokeHandler(task.classification, task.input, task, taskCtx)
         );
         log.verbose(`handler finished for ${task.id}`);
       }
@@ -566,7 +581,6 @@ export class TaskEngine<A extends Adapter<any, any, any, any>> extends TE<
       task.leaseExpiry = CLEARED;
 
       task = await this.tasks.update(task, taskCtx);
-      taskCtx.logger.info(`task ${task.id} success state ${task.status}`);
       log.info(
         `task ${task.id} success state ${task.status} attempt ${task.attempt}`
       );
@@ -581,6 +595,7 @@ export class TaskEngine<A extends Adapter<any, any, any, any>> extends TE<
         await this.handleTaskStateChange(err.request, task, taskCtx);
         return;
       }
+      await taskCtx.flush();
       log.error("task execution error", err);
       if (task.atomicity === TaskType.COMPOSITE) {
         const normalizedResults = this.normalizeStepResults(task.stepResults);
@@ -613,6 +628,7 @@ export class TaskEngine<A extends Adapter<any, any, any, any>> extends TE<
         log.warn(
           `task ${task.id} waiting retry state ${task.status} attempt ${task.attempt}`
         );
+        await taskCtx.flush();
         await taskCtx.pipe(LogLevel.warn, `Retry scheduled`, {
           nextRunAt,
           delayMs: delay,
@@ -636,6 +652,7 @@ export class TaskEngine<A extends Adapter<any, any, any, any>> extends TE<
         log.error(
           `task ${task.id} failed state ${task.status} attempt ${task.attempt}`
         );
+        await taskCtx.flush();
         await taskCtx.pipe(
           LogLevel.error,
           `Task failed (max attempts reached)`,

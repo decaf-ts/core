@@ -89,6 +89,10 @@ export class TaskBuilder extends Model {
   protected maxAttempts: number = 1;
 
   setClassification(value: string): this {
+    if (this.classification !== undefined && this.classification !== value)
+      throw new InternalError(
+        `Task classification is locked to '${this.classification}'`
+      );
     this.classification = value;
     return this;
   }
@@ -99,7 +103,10 @@ export class TaskBuilder extends Model {
   }
 
   setAtomicity(value: TaskType): this {
-    this.atomicity = value;
+    if (value !== this.atomicity)
+      throw new InternalError(
+        `Task atomicity is locked to '${this.atomicity}'`
+      );
     return this;
   }
 
@@ -149,6 +156,13 @@ export class TaskBuilder extends Model {
   constructor(arg?: ModelArg<TaskBuilder>) {
     super(arg);
     Model.fromModel(this, arg);
+    if (
+      this.atomicity !== TaskType.ATOMIC &&
+      !(this instanceof CompositeTaskBuilder)
+    )
+      throw new InternalError(
+        `Task atomicity is locked to '${TaskType.ATOMIC}' for ${this.constructor.name}`
+      );
   }
 
   build() {
@@ -260,14 +274,23 @@ export class CompositeTaskBuilder extends TaskBuilder {
   protected stepResults?: TaskStepSpecModel[] = [];
 
   constructor(arg?: ModelArg<CompositeTaskBuilder>) {
+    if (
+      arg &&
+      (arg as any).atomicity !== undefined &&
+      (arg as any).atomicity !== TaskType.COMPOSITE
+    )
+      throw new InternalError(
+        `Composite task atomicity is locked to '${TaskType.COMPOSITE}'`
+      );
     super(arg);
     Model.fromModel(this, arg);
     this.atomicity = TaskType.COMPOSITE;
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   override setAtomicity(value: TaskType): this {
-    throw new InternalError(`Atomicity locked to ${TaskType.COMPOSITE}`);
+    if (value !== TaskType.COMPOSITE)
+      throw new InternalError(`Atomicity locked to ${TaskType.COMPOSITE}`);
+    return this;
   }
 
   setSteps(value: TaskStepSpecModel[]): this {

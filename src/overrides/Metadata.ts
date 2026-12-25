@@ -16,6 +16,16 @@ declare module "@decaf-ts/decoration" {
       | Record<string, Constructor<TaskHandler<any, any>>>
       | undefined;
 
+    /**
+     * @description Resolves a registered task handler constructor by task type.
+     * @summary Looks up the handler registered for the given task type key in
+     * the task-handler metadata registry populated by `@task(...)`. This is the
+     * canonical lookup method; the former legacy lookup alias was removed.
+     * @param {string} type - The task type key provided to `@task(...)`.
+     * @returns {Constructor<TaskHandler<any, any>> | undefined} The registered task handler constructor, or `undefined` when no handler is registered for `type`.
+     * @function taskHandlerFor
+     * @memberOf module:core
+     */
     function taskHandlerFor(
       type: string
     ): Constructor<TaskHandler<any, any>> | undefined;
@@ -24,6 +34,34 @@ declare module "@decaf-ts/decoration" {
       model: Constructor<M>,
       op: OperationKeys
     ): string[];
+
+    /**
+     * @description Resolves the `createdBy` property of a model.
+     * @summary Reads the `@createdBy()` metadata for a model and returns the
+     * property that stores the creating identity. This moved from the `Model`
+     * augmentation to the `Metadata` augmentation.
+     * @template M The model type extending Model.
+     * @param {Constructor<M> | M} m - The model instance or constructor.
+     * @returns {string} The `createdBy` property key.
+     * @throws {InternalError} If the model has no `@createdBy()` metadata.
+     * @function createdBy
+     * @memberOf module:core
+     */
+    function createdBy<M extends Model>(m: Constructor<M> | M): keyof M;
+
+    /**
+     * @description Resolves the `updatedBy` property of a model.
+     * @summary Reads the `@updatedBy()` metadata for a model and returns the
+     * property that stores the updating identity. This moved from the `Model`
+     * augmentation to the `Metadata` augmentation.
+     * @template M The model type extending Model.
+     * @param {Constructor<M> | M} m - The model instance or constructor.
+     * @returns {string} The `updatedBy` property key.
+     * @throws {InternalError} If the model has no `@updatedBy()` metadata.
+     * @function updatedBy
+     * @memberOf module:core
+     */
+    function updatedBy<M extends Model>(m: Constructor<M> | M): keyof M;
 
     function migrationsFor<
       A extends Adapter<CONF, CONN, QUERY, CONTEXT>,

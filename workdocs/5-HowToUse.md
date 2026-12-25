@@ -264,6 +264,8 @@ Deleting a `@manyToMany` member through the child's own repository has the same 
 
 To add a new storage backend, subclass `Adapter` and implement its abstract contract: `getClient()`, `Statement()`, `Paginator()`, `parseError()`, `create()`, `read()`, `update()`, `delete()`, and `raw()`. Override `initialize()`, `shutdown()`, `flags()`, `prepare()`/`revert()`, and `transactionLock()` only when the backend needs them.
 
+The optional `registerModel<M extends Model>(model: Constructor<M>): void` hook is called by the `Repository` constructor whenever a repository is created for a model with the adapter. The base `Adapter` implementation is a no-op; override it when the backend needs to track model constructors (for example to queue index creation) and complete that work in `initialize()`. Because the hook runs before initialization, store the model and defer asynchronous work until `initialize()`.
+
 For behavior layered over an existing backend, extend a concrete adapter instead. This working example subclasses `RamAdapter` and overrides the create step:
 
 ```typescript
@@ -427,6 +429,13 @@ class MyTaskHandler extends TaskHandler<{ value: number }, number> {
   }
 }
 ```
+
+#### Task handler metadata lookup (migration note)
+
+`@task("classification")` registers the handler constructor in the task-handler
+metadata registry. Resolve it with `Metadata.taskHandlerFor("classification")`.
+The former `Metadata.taskFor(...)` alias has been removed; replace any call to
+`Metadata.taskFor(type)` with `Metadata.taskHandlerFor(type)`.
 
 ### Using the Task Engine
 
@@ -848,6 +857,40 @@ Flavour overrides are applied when the model is decorated. Import the adapter mo
 - `workerPool.entry` must point to the core worker entry script (for the CJS build: `node_modules/@decaf-ts/core/lib/cjs/workers/workerThread.cjs`), not an application file.
 - Register task handlers by importing their module in the worker via `workerPool.modules.imports` or `workerAdapter.modules.imports`; the adapter module and imports are loaded in that order.
 
-### Known source gap: ModelBuilder persistence extensions
+### How do runtime `ModelBuilder` / `AttributeBuilder` persistence extensions work?
 
-In this revision, `core/src/overrides/ModelBuilder.ts` declares `ModelBuilder` extension methods such as `table`, `column`, `createdBy`, relation helpers, and `noValidateOn*`, but the core package does not install runtime implementations for them (`ModelBuilder.builder().table` is `undefined`). Until that is implemented, define persistence metadata with decorators (or the validation-only builder methods such as `string`, `number`, `required`, and `listOf`).
+Importing `@decaf-ts/core` installs the runtime overrides from `core/src/overrides/ModelBuilderExtensions.ts` as a side effect (`./lib/esm/overrides/ModelBuilderExtensions.js` / `./lib/cjs/overrides/ModelBuilderExtensions.cjs`). `ModelBuilder.builder()` therefore exposes chainable persistence helpers that apply the matching core decorators, and `AttributeBuilder` exposes the column/validation helpers:
+
+```typescript
+import { ModelBuilder, OperationKeys } from "@decaf-ts/core";
+
+class Product extends Model {}
+class Order extends Model {}
+
+const builder = ModelBuilder.builder();
+builder.setName("ProductBuilder");
+builder.string("sku").string("creator").string("updater");
+
+builder
+  .table("products")
+  .unique("sku")
+  .createdBy("creator")
+  .updatedBy("updater")
+  .createdAt("createdAt")
+  .updatedAt("updatedAt")
+  .oneToMany("orders", Order, undefined, false)
+  .noValidateOn("sku", OperationKeys.CREATE, OperationKeys.UPDATE)
+  .noValidateOnCreateUpdate("sku");
+
+const Built = builder.build();
+
+builder
+  .string("code")
+  .column("sku_code")
+  .unique()
+  .createdBy()
+  .noValidateOnCreate()
+  .noValidateOnCreateUpdate();
+```
+
+Supported `ModelBuilder` prototype methods are `table`, `unique`, `createdBy`, `updatedBy`, `createdAt`, `updatedAt`, `oneToOne`, `oneToMany`, `manyToOne`, `manyToMany`, and `noValidateOn` / `noValidateOnCreate` / `noValidateOnUpdate` / `noValidateOnCreateUpdate`. `AttributeBuilder` adds `column(columnName?)`, `unique`, `createdBy`, `updatedBy`, `createdAt`, `updatedAt`, and the `noValidateOn*` methods. Each method returns the builder for chaining; importing only individual core files without the package entry point will not install these methods, so import from `@decaf-ts/core` (or the specific override module).

@@ -9,6 +9,11 @@ import { TaskLogEntryModel } from "./models/TaskLogEntryModel";
 import { TaskBackoffModel } from "./models/TaskBackoffModel";
 import { TaskStepSpecModel } from "./models/TaskStepSpecModel";
 import {
+  CompositeTaskHandler,
+  type CompositeTaskHost,
+  type ParsedTaskDependency,
+} from "./CompositeTaskHandler";
+import {
   DefaultTaskEngineConfig,
   TaskEventType,
   TaskStatus,
@@ -16,6 +21,10 @@ import {
 } from "./constants";
 import { Adapter } from "../persistence/Adapter";
 import { Context } from "../persistence/Context";
+import {
+  CONDITIONAL_UPDATE_GUARD,
+  type ConditionalUpdateGuard,
+} from "../persistence/constants";
 import { ContextOf, FlagsOf } from "../persistence/types";
 import { LogLevel } from "@decaf-ts/logging";
 import {
@@ -35,9 +44,13 @@ import {
   TaskStateChangeError,
   TaskStateChangeRequest,
 } from "./TaskStateChangeError";
-import { DateTarget } from "@decaf-ts/decorator-validation";
+import {
+  dateFromFormat,
+  DateTarget,
+} from "@decaf-ts/decorator-validation";
 import { Constructor } from "@decaf-ts/decoration";
 import { TaskLogger, TaskLogTuple } from "./logging";
+import { runWithTaskLogContext } from "./ambient";
 import {
   TaskEngineConfig,
   TaskEngineAutoShutdownConfig,
@@ -50,9 +63,60 @@ import { TaskTracker } from "./TaskTracker";
 import { Lock } from "@decaf-ts/transactional-decorators";
 import { PersistenceKeys } from "../persistence/index";
 
-type ParsedTaskDependency = {
-  taskId: string;
-  stepRef?: string;
+/**
+ * @description Normalizes a task timestamp value to epoch milliseconds
+ * @summary Accepts a `Date`, a finite number, or any value parseable by `Date` and returns its epoch milliseconds. String values are first parsed with `Date`; when that fails, the persisted Decaf formats `dd/MM/yyyy HH:mm:ss:S` (timestamp fields such as `updatedAt` written by FilesystemAdapter) and `dd-MM-yyyy HH:mm:ss:S` (`@date` fields) are tried via `dateFromFormat`. Missing, non-finite or invalid values normalize to `null` so claim guards and eligibility checks treat them as absent timestamps.
+ * @param {unknown} value - The raw timestamp value to normalize
+ * @returns {number | null} Epoch milliseconds, or `null` when the value is absent or invalid
+ * @function claimTime
+ * @memberOf module:core
+ */
+const claimTime = (value: unknown): number | null => {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) {
+    const time = value.getTime();
+    return Number.isNaN(time) ? null : time;
+  }
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    const direct = new Date(value).getTime();
+    if (!Number.isNaN(direct)) return direct;
+    for (const format of [
+      "dd/MM/yyyy HH:mm:ss:S",
+      "dd-MM-yyyy HH:mm:ss:S",
+    ]) {
+      const parsed = dateFromFormat(value, format).getTime();
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+    return null;
+  }
+  const parsed = new Date(value as any).getTime();
+  return Number.isNaN(parsed) ? null : parsed;
+};
+
+/**
+ * @description Normalizes a task lease owner value to a string
+ * @summary Converts a present lease owner value to its string representation and maps `null` or `undefined` to `null`, giving claim guards a stable comparison value.
+ * @param {unknown} value - The raw lease owner value
+ * @returns {string | null} The normalized lease owner, or `null` when unset
+ * @function claimOwner
+ * @memberOf module:core
+ */
+const claimOwner = (value: unknown): string | null =>
+  value === null || value === undefined ? null : String(value);
+
+/**
+ * @description Normalizes a task attempt counter to a finite number
+ * @summary Converts a present attempt value with `Number` and returns it only when finite; missing or non-finite values normalize to `null` so claim guards compare attempt counters consistently.
+ * @param {unknown} value - The raw attempt counter value
+ * @returns {number | null} The normalized attempt counter, or `null` when absent or non-finite
+ * @function claimAttempt
+ * @memberOf module:core
+ */
+const claimAttempt = (value: unknown): number | null => {
+  if (value === null || value === undefined) return null;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
 };
 
 export class TaskEngine<
@@ -62,8 +126,38 @@ export class TaskEngine<
   private _tasks?: Repo<TaskModel>;
   private _events?: Repo<TaskEventModel>;
   private _adapter?: A;
+  private _compositeHandler?: CompositeTaskHandler;
+  /**
+   * @description Cached reusable condition fragments for each claimable task status
+   * @summary Populated lazily by {@link TaskEngine.getClaimConditionFragments} so the per-branch indexed claim queries reuse stable `Condition` objects.
+   */
+  private claimConditions?: {
+    pending: Condition<TaskModel>;
+    waitingRetry: Condition<TaskModel>;
+    leaseExpired: Condition<TaskModel>;
+    scheduled: Condition<TaskModel>;
+  };
+  /**
+   * @description Tail of the serialized claim-lock queue
+   * @summary Resolved promise chain used by {@link TaskEngine.withClaimLock} to serialize claims of lock-bearing tasks; each guarded claim advances the chain when it completes or fails.
+   */
+  private claimLockQueue: Promise<void> = Promise.resolve();
 
   protected lock = new Lock();
+  /**
+   * @description Cumulative count of task log entries dropped by this engine.
+   * @summary Incremented by {@link TaskEngine.appendLog} when persisting the task log tail fails and by {@link TaskLogger.reportFailure} paths for entries lost during piping. Exposed to callers through {@link TaskEngine.droppedLogs}.
+   */
+  protected droppedTaskLogs = 0;
+
+  /**
+   * @description Returns the number of task log entries dropped by this engine.
+   * @summary Reports the cumulative count of buffered task log entries that could not be persisted or piped, allowing callers and tests to verify drop accounting.
+   * @returns {number} The cumulative dropped task log count.
+   */
+  get droppedLogs(): number {
+    return this.droppedTaskLogs;
+  }
 
   protected override get Context(): Constructor<ContextOf<A>> {
     return TaskContext as unknown as Constructor<ContextOf<A>>;
@@ -108,6 +202,37 @@ export class TaskEngine<
       afterQueryHandlers: true,
     });
     return this._events;
+  }
+
+  protected get compositeHandler(): CompositeTaskHandler {
+    if (this._compositeHandler) return this._compositeHandler;
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const engine = this;
+    const host: CompositeTaskHost = {
+      get config() {
+        return engine.config;
+      },
+      get tasks() {
+        return engine.tasks;
+      },
+      get registry() {
+        return engine.registry;
+      },
+      get bus() {
+        return engine.bus;
+      },
+      logCtx: (args, operation, allowCreate) =>
+        (engine.logCtx as any)(args, operation, allowCreate),
+      createTaskContext: (base, overrides) =>
+        TaskEngine.createTaskContext(base, overrides),
+      emitProgress: (ctx, taskId, data) =>
+        engine.emitProgress(ctx, taskId, data),
+      persistEvent: (ctx, taskId, type, payload) =>
+        engine.persistEvent(ctx, taskId, type, payload),
+      normalizeBackoff: (backoff) => engine.normalizeBackoff(backoff),
+    };
+    this._compositeHandler = new CompositeTaskHandler(host);
+    return this._compositeHandler;
   }
 
   protected running = false;
@@ -494,56 +619,323 @@ export class TaskEngine<
     }
   }
 
+  /**
+   * @description Returns the cached per-status query fragments used by claim queries
+   * @summary Lazily builds and caches the reusable `Condition` fragments (`pending`, `waitingRetry`, `leaseExpired`, `scheduled`) that select tasks by status. Reusing these fragments keeps the indexed per-branch queries in {@link TaskEngine.claimBatch} consistent and avoids rebuilding the same status conditions on every poll.
+   * @returns {Record<string, Condition<TaskModel>>} The cached status condition fragments for each claimable task state
+   */
+  protected getClaimConditionFragments() {
+    if (!this.claimConditions) {
+      this.claimConditions = {
+        pending: Condition.attribute<TaskModel>("status").eq(
+          TaskStatus.PENDING
+        ),
+        waitingRetry: Condition.attribute<TaskModel>("status").eq(
+          TaskStatus.WAITING_RETRY
+        ),
+        leaseExpired: Condition.attribute<TaskModel>("status").eq(
+          TaskStatus.RUNNING
+        ),
+        scheduled: Condition.attribute<TaskModel>("status").eq(
+          TaskStatus.SCHEDULED
+        ),
+      };
+    }
+    return this.claimConditions;
+  }
+
+  /**
+   * @description Reports whether the configured adapter can enforce atomic task claims
+   * @summary Checks whether the adapter exposes `supportsConditionalUpdate()` and returns `true` from it. When atomic claims are supported, {@link TaskEngine.claimBatch} claims candidates concurrently and {@link TaskEngine.runTryClaim} attaches a {@link ConditionalUpdateGuard} to each update so only one worker can win; otherwise claims run serially without a guard.
+   * @returns {boolean} `true` when the adapter atomically enforces conditional updates; `false` otherwise
+   */
+  protected supportsAtomicClaims(): boolean {
+    const adapter = this.adapter as unknown as {
+      supportsConditionalUpdate?: () => boolean;
+    };
+    return (
+      typeof adapter.supportsConditionalUpdate === "function" &&
+      adapter.supportsConditionalUpdate()
+    );
+  }
+
+  /**
+   * @description Runs a promise-returning worker over items with bounded concurrency
+   * @summary Processes `items` with at most `limit` in-flight workers while preserving input order in the returned results array. The concurrency limit is normalized to an integer of at least `1`. Returns an empty array immediately when there are no items.
+   * @template T - The type of the input items
+   * @template R - The type of each worker result
+   * @param {T[]} items - The items to process
+   * @param {number} limit - Maximum number of concurrent workers
+   * @param {function(T, number): Promise<R>} worker - Worker invoked with each item and its index
+   * @returns {Promise<R[]>} A promise resolving to the worker results in input order
+   */
+  protected async runBounded<T, R>(
+    items: T[],
+    limit: number,
+    worker: (item: T, index: number) => Promise<R>
+  ): Promise<R[]> {
+    if (!items.length) return [];
+    const concurrency = Math.max(1, Math.floor(limit) || 1);
+    const results = new Array<R>(items.length);
+    let cursor = 0;
+    const runners = Array.from(
+      { length: Math.min(concurrency, items.length) },
+      async () => {
+        let index = cursor++;
+        while (index < items.length) {
+          results[index] = await worker(items[index], index);
+          index = cursor++;
+        }
+      }
+    );
+    await Promise.all(runners);
+    return results;
+  }
+
+  /**
+   * @description Claims up to the configured concurrency of runnable tasks
+   * @summary Queries each claimable task state with its own indexed branch — `PENDING` on `status`, `WAITING_RETRY` on `status` plus `nextRunAt`, `RUNNING` on `status` plus `leaseExpiry` for expired leases, and `SCHEDULED` on `status` plus `scheduledTo` — each bounded by the same per-branch limit, then merges and deduplicates candidates by `id`. Claiming is serial when the adapter cannot enforce conditional updates. When the adapter supports atomic claims, candidates are claimed in chunks capped to the remaining concurrency with `Promise.all`, and each update carries a {@link ConditionalUpdateGuard}; candidates holding a claim lock are serialized through {@link TaskEngine.withClaimLock}. The returned array never exceeds `config.concurrency` tasks.
+   * @param {Context<any>} ctx - The task context used for logging and query execution
+   * @returns {Promise<TaskModel[]>} The newly claimed tasks, now in `RUNNING` status with the worker's lease
+   * @mermaid
+   * sequenceDiagram
+   *   autonumber
+   *   participant Loop
+   *   participant Engine as TaskEngine
+   *   participant Repo as TaskRepository
+   *
+   *   Loop->>Engine: claimBatch(ctx)
+   *   Engine->>Engine: getClaimConditionFragments()
+   *   par indexed status branches
+   *     Engine->>Repo: select PENDING (status)
+   *   and
+   *     Engine->>Repo: select WAITING_RETRY (status + nextRunAt)
+   *   and
+   *     Engine->>Repo: select RUNNING (status + leaseExpiry)
+   *   and
+   *     Engine->>Repo: select SCHEDULED (status + scheduledTo)
+   *   end
+   *   Repo-->>Engine: branch results
+   *   Engine->>Engine: merge and dedupe candidates by id
+   *   alt adapter supports atomic claims
+   *     loop bounded chunks capped to remaining concurrency
+   *       Engine->>Engine: tryClaim(candidate, ctx, true) in parallel
+   *     end
+   *   else serial fallback
+   *     loop candidates up to concurrency
+   *       Engine->>Engine: tryClaim(candidate, ctx, false)
+   *     end
+   *   end
+   *   Engine-->>Loop: claimed tasks
+   */
   protected async claimBatch(ctx: Context<any>): Promise<TaskModel[]> {
     const log = ctx.logger.for(this.claimBatch);
     const now = new Date();
+    const limit = Math.max(this.config.concurrency * 4, 20);
+    const conditions = this.getClaimConditionFragments();
+    const queries: Array<() => Promise<TaskModel[]>> = [
+      () =>
+        this.tasks
+          .select()
+          .where(conditions.pending)
+          .limit(limit)
+          .execute(ctx),
+      () =>
+        this.tasks
+          .select()
+          .where(
+            conditions.waitingRetry.and(
+              Condition.attribute<TaskModel>("nextRunAt").lte(now)
+            )
+          )
+          .limit(limit)
+          .execute(ctx),
+      () =>
+        this.tasks
+          .select()
+          .where(
+            conditions.leaseExpired.and(
+              Condition.attribute<TaskModel>("leaseExpiry").lte(now)
+            )
+          )
+          .limit(limit)
+          .execute(ctx),
+      () =>
+        this.tasks
+          .select()
+          .where(
+            conditions.scheduled.and(
+              Condition.attribute<TaskModel>("scheduledTo").lte(now)
+            )
+          )
+          .limit(limit)
+          .execute(ctx),
+    ];
 
-    // Runnable:
-    // - PENDING
-    // - WAITING_RETRY with nextRunAt <= now
-    // - RUNNING with expired lease (recovery)
-    const condPending = Condition.attribute<TaskModel>("status").eq(
-      TaskStatus.PENDING
+    const branchResults = await this.runBounded(
+      queries,
+      queries.length,
+      (query) => query()
     );
-    const condRetry = Condition.attribute<TaskModel>("status")
-      .eq(TaskStatus.WAITING_RETRY)
-      .and(Condition.attribute<TaskModel>("nextRunAt").lte(now));
-
-    const condLeaseExpired = Condition.attribute<TaskModel>("status")
-      .eq(TaskStatus.RUNNING)
-      .and(Condition.attribute<TaskModel>("leaseExpiry").lte(now));
-
-    const condScheduled = Condition.attribute<TaskModel>("status")
-      .eq(TaskStatus.SCHEDULED)
-      .and(Condition.attribute<TaskModel>("scheduledTo").lte(now));
-
-    const runnable = condPending
-      .or(condRetry)
-      .or(condLeaseExpired)
-      .or(condScheduled);
-
-    // Fetch more than concurrency because some will fail to claim due to conflicts
-    const candidates: TaskModel[] = await this.tasks
-      .select()
-      .where(runnable)
-      .limit(Math.max(this.config.concurrency * 4, 20))
-      .execute();
+    const seen = new Set<string>();
+    const candidates: TaskModel[] = [];
+    for (const branch of branchResults) {
+      for (const candidate of branch) {
+        if (seen.has(candidate.id)) continue;
+        seen.add(candidate.id);
+        candidates.push(candidate);
+      }
+    }
 
     log.verbose(`claimBatch candidates:${candidates.length}`);
 
     const out: TaskModel[] = [];
-    for (const c of candidates) {
-      const claimed = await this.tryClaim(c, ctx);
-      if (claimed) out.push(claimed);
-      if (out.length >= this.config.concurrency) break;
+    const atomic = this.supportsAtomicClaims();
+    if (!atomic) {
+      for (const c of candidates) {
+        const claimed = await this.tryClaim(c, ctx, false);
+        if (claimed) out.push(claimed);
+        if (out.length >= this.config.concurrency) break;
+      }
+    } else {
+      let cursor = 0;
+      while (
+        cursor < candidates.length &&
+        out.length < this.config.concurrency
+      ) {
+        const remaining = this.config.concurrency - out.length;
+        const chunk = candidates.slice(cursor, cursor + remaining);
+        cursor += chunk.length;
+        const claimed = await Promise.all(
+          chunk.map((c) => this.tryClaim(c, ctx, true))
+        );
+        for (const c of claimed) if (c) out.push(c);
+      }
     }
     log.verbose(`claimBatch claimed:${out.length}`);
     return out;
   }
 
+  /**
+   * @description Checks whether a task's state and due timestamps make it claimable
+   * @summary Evaluates the persisted task state against `now`: `PENDING` tasks are always claimable; `WAITING_RETRY` is due when `nextRunAt <= now`; `RUNNING` is claimable only when an expired lease allows recovery (`leaseExpiry <= now`); and `SCHEDULED` is claimable when `scheduledTo <= now`. Due timestamps are normalized with {@link claimTime}, so `Date` instances, numeric timestamps and persisted Decaf date strings compare consistently. Missing or unparseable timestamps are treated as not due, and any other status is not claimable.
+   * @param {TaskModel} task - The task record to evaluate
+   * @param {number} [now] - The reference time in milliseconds since the epoch; defaults to `Date.now()`
+   * @returns {boolean} `true` when the task can be claimed at `now`
+   */
+  protected isClaimable(task: TaskModel, now = Date.now()): boolean {
+    const due = (value: unknown): boolean => {
+      const time = claimTime(value);
+      return time !== null && time <= now;
+    };
+    switch (task.status) {
+      case TaskStatus.PENDING:
+        return true;
+      case TaskStatus.WAITING_RETRY:
+        return due(task.nextRunAt);
+      case TaskStatus.RUNNING:
+        return due(task.leaseExpiry);
+      case TaskStatus.SCHEDULED:
+        return due(task.scheduledTo);
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * @description Builds a conditional update guard encoding a candidate task snapshot
+   * @summary Captures the claim-relevant fields of the candidate task — `status`, `attempt`, `nextRunAt`, `leaseOwner`, `leaseExpiry`, `scheduledTo` and `updatedAt` — normalized through `claimTime`, `claimOwner` and `claimAttempt`. `claimTime` normalizes persisted Decaf date strings (`dd/MM/yyyy HH:mm:ss:S` for timestamp fields and `dd-MM-yyyy HH:mm:ss:S` for `@date` fields) together with `Date` and numeric values, so snapshots compare consistently across adapters such as FilesystemAdapter. The returned {@link ConditionalUpdateGuard} evaluates `true` only when the stored record still matches every captured field, preventing another worker from claiming the same task or a stale snapshot from overwriting a newer update.
+   * @param {TaskModel} source - The candidate task snapshot to guard
+   * @returns {ConditionalUpdateGuard} A guard predicate for the conditional update
+   */
+  protected buildClaimGuard(source: TaskModel): ConditionalUpdateGuard {
+    const expectedStatus = source.status;
+    const expectedAttempt = claimAttempt(source.attempt);
+    const expectedNextRunAt = claimTime(source.nextRunAt);
+    const expectedLeaseOwner = claimOwner(source.leaseOwner);
+    const expectedLeaseExpiry = claimTime(source.leaseExpiry);
+    const expectedScheduledTo = claimTime(source.scheduledTo);
+    const expectedUpdatedAt = claimTime(source.updatedAt);
+    return (stored) => {
+      if (!stored) return false;
+      if (stored.status !== expectedStatus) return false;
+      if (claimAttempt(stored.attempt) !== expectedAttempt) return false;
+      if (claimTime(stored.nextRunAt) !== expectedNextRunAt) return false;
+      if (claimOwner(stored.leaseOwner) !== expectedLeaseOwner) return false;
+      if (claimTime(stored.leaseExpiry) !== expectedLeaseExpiry) return false;
+      if (claimTime(stored.scheduledTo) !== expectedScheduledTo) return false;
+      if (claimTime(stored.updatedAt) !== expectedUpdatedAt) return false;
+      return true;
+    };
+  }
+
+  /**
+   * @description Serializes an operation behind the claim lock queue
+   * @summary Chains `fn` onto `claimLockQueue` so only one lock-bearing claim executes at a time. The returned promise resolves or rejects with `fn`'s outcome, and the queue advances in a `finally` block even when `fn` throws so later waiters are not stranded.
+   * @template T - The resolved value type of the guarded operation
+   * @param {function(): Promise<T>} fn - The asynchronous operation to run under the claim lock
+   * @returns {Promise<T>} A promise resolving with the result of `fn`
+   */
+  protected async withClaimLock<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.claimLockQueue;
+    let release!: () => void;
+    this.claimLockQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * @description Determines whether a task candidate requires the claim lock
+   * @summary Checks the task's own `lock` field and, for composite tasks, the lock of the current step (`currentStep`, defaulting to `0`). A truthy lock means the claim must be serialized through {@link TaskEngine.withClaimLock}.
+   * @param {TaskModel} task - The task candidate to inspect
+   * @returns {boolean} `true` when the task or its active composite step is locked
+   */
+  protected hasClaimLock(task: TaskModel): boolean {
+    const stepIndex =
+      task.atomicity === TaskType.COMPOSITE
+        ? (task.currentStep ?? 0)
+        : undefined;
+    return Boolean(task.lock || this.getStepLock(task, stepIndex));
+  }
+
+  /**
+   * @description Attempts to claim a single task candidate
+   * @summary Coordinates the claim attempt with claim locking. If the candidate already holds a lock, the attempt runs under {@link TaskEngine.withClaimLock}; otherwise it runs immediately. The actual read, eligibility check and guarded update are delegated to {@link TaskEngine.runTryClaim}.
+   * @param {TaskModel} task - The candidate task from the claim query
+   * @param {Context} ctx - The context used for reading and updating the task
+   * @param {boolean} [atomic] - Whether to attach a conditional update guard to the claim write; defaults to the result of {@link TaskEngine.supportsAtomicClaims}
+   * @returns {Promise<TaskModel | null>} The claimed task in `RUNNING` state, or `null` when it could not be claimed
+   */
   protected async tryClaim(
     task: TaskModel,
-    ctx: Context
+    ctx: Context,
+    atomic = this.supportsAtomicClaims()
+  ): Promise<TaskModel | null> {
+    const candidateLocked = this.hasClaimLock(task);
+    const run = () => this.runTryClaim(task, ctx, atomic, candidateLocked);
+    return candidateLocked ? this.withClaimLock(run) : run();
+  }
+
+  /**
+   * @description Performs the read, eligibility check and guarded update for a single claim
+   * @summary Re-reads the task to obtain the freshest persisted snapshot, falling back to the candidate payload if the read fails, verifies it is still claimable at the current time with {@link TaskEngine.isClaimable}, confirms runnability, and writes the task as `RUNNING` with the worker's lease. When `atomic` is `true`, the update context carries a {@link ConditionalUpdateGuard} built from the snapshot by {@link TaskEngine.buildClaimGuard} so adapters can reject stale or competing claims with a conflict; any update failure resolves to `null`. If the freshly read task holds a lock that the candidate did not already hold, the update is serialized with {@link TaskEngine.withClaimLock}.
+   * @param {TaskModel} task - The candidate task from the claim query
+   * @param {Context} ctx - The context used for reading and updating the task
+   * @param {boolean} atomic - Whether to guard the claim update with the snapshot predicate
+   * @param {boolean} candidateLocked - Whether the candidate was already known to require the claim lock
+   * @returns {Promise<TaskModel | null>} The claimed task in `RUNNING` state, or `null` when it is no longer claimable or the update conflicts
+   */
+  protected async runTryClaim(
+    task: TaskModel,
+    ctx: Context,
+    atomic: boolean,
+    candidateLocked: boolean
   ): Promise<TaskModel | null> {
     const log = ctx.logger.for(this.claimBatch);
     const now = new Date().getTime();
@@ -555,29 +947,44 @@ export class TaskEngine<
       // fallback to candidate payload
     }
 
-    const runnable = await this.isRunnable(source, ctx);
-    if (!runnable) return null;
+    if (!this.isClaimable(source, now)) return null;
 
-    const claimed = new TaskModel({
-      ...source,
-      status: TaskStatus.RUNNING,
-      leaseOwner: this.config.workerId.toString(),
-      leaseExpiry: new Date(
-        now + (parseInt(this.config.leaseMs.toString()) || 60_000)
-      ),
-      scheduledTo: CLEARED,
-      nextRunAt: CLEARED,
-    });
+    const claim = async (): Promise<TaskModel | null> => {
+      const runnable = await this.isRunnable(source, ctx);
+      if (!runnable) return null;
 
-    log.info(
-      `running handler for ${task.id} (${task.classification}) atomicity ${task.atomicity}`
-    );
-    try {
-      // optimistic update; conflict errors depend on adapter implementation
-      return await this.tasks.update(claimed, ctx);
-    } catch {
-      return null;
-    }
+      const claimed = new TaskModel({
+        ...source,
+        status: TaskStatus.RUNNING,
+        leaseOwner: this.config.workerId.toString(),
+        leaseExpiry: new Date(
+          now + (parseInt(this.config.leaseMs.toString()) || 60_000)
+        ),
+        scheduledTo: CLEARED,
+        nextRunAt: CLEARED,
+      });
+
+      log.info(
+        `running handler for ${task.id} (${task.classification}) atomicity ${task.atomicity}`
+      );
+      try {
+        if (atomic) {
+          const guard = this.buildClaimGuard(source);
+          const claimCtx = new Context<any>().accumulate({
+            ...ctx.toOverrides(),
+            [CONDITIONAL_UPDATE_GUARD]: guard,
+          } as any);
+          return await this.tasks.update(claimed, claimCtx);
+        }
+        return await this.tasks.update(claimed, ctx);
+      } catch {
+        return null;
+      }
+    };
+
+    return !candidateLocked && this.hasClaimLock(source)
+      ? this.withClaimLock(claim)
+      : claim();
   }
 
   protected isTaskFinished(status?: TaskStatus): boolean {
@@ -591,98 +998,34 @@ export class TaskEngine<
   protected parseTaskDependency(
     value: string
   ): ParsedTaskDependency | undefined {
-    const raw = value?.trim();
-    if (!raw) return undefined;
-    const sep = raw.lastIndexOf(":");
-    if (sep <= 0 || sep >= raw.length - 1) return { taskId: raw };
-    const taskId = raw.slice(0, sep).trim();
-    const stepRef = raw.slice(sep + 1).trim();
-    if (!taskId || !stepRef) return { taskId: raw };
-    return { taskId, stepRef };
+    return this.compositeHandler.parseTaskDependency(value);
   }
 
   protected normalizeDependencies(
     deps: string[] | string | undefined
   ): ParsedTaskDependency[] {
-    if (!deps) return [];
-    let payload: any = deps;
-    if (typeof payload === "string") {
-      try {
-        payload = JSON.parse(payload);
-      } catch {
-        payload = [payload];
-      }
-    }
-    if (payload instanceof Set) payload = Array.from(payload);
-    if (!Array.isArray(payload)) return [];
-    return payload
-      .filter((value) => typeof value === "string")
-      .map((value) => this.parseTaskDependency(value))
-      .filter(Boolean) as ParsedTaskDependency[];
+    return this.compositeHandler.normalizeDependencies(deps);
   }
 
   protected resolveDependencyStepIndex(
     task: TaskModel,
     stepRef: string
   ): number | undefined {
-    const trimmed = stepRef.trim();
-    if (!trimmed) return undefined;
-    const numeric = Number(trimmed);
-    if (Number.isInteger(numeric) && numeric >= 0) return numeric;
-    const steps = this.normalizeSteps(task.steps);
-    const index = steps.findIndex(
-      (step) => step.name === trimmed || step.classification === trimmed
-    );
-    return index >= 0 ? index : undefined;
+    return this.compositeHandler.resolveDependencyStepIndex(task, stepRef);
   }
 
   protected async areDependenciesSatisfied(
     dependencies: ParsedTaskDependency[],
     ctx: Context
   ): Promise<boolean> {
-    if (!dependencies.length) return true;
-    const taskIds = Array.from(new Set(dependencies.map((dep) => dep.taskId)));
-    const dependencyTasks = new Map<string, TaskModel>();
-    try {
-      const loaded = await this.tasks.readAll(taskIds, ctx);
-      for (const task of loaded) {
-        if (task?.id) dependencyTasks.set(task.id, task);
-      }
-    } catch {
-      return false;
-    }
-
-    for (const dep of dependencies) {
-      try {
-        const depTask = dependencyTasks.get(dep.taskId);
-        if (!depTask) return false;
-        if (!dep.stepRef) {
-          if (!this.isTaskFinished(depTask.status)) return false;
-          continue;
-        }
-        const depStep = this.resolveDependencyStepIndex(depTask, dep.stepRef);
-        if (depStep == null) return false;
-        const stepResults = this.normalizeStepResults(depTask.stepResults);
-        const stepResult = stepResults[depStep];
-        if (!stepResult || !this.isTaskFinished(stepResult.status))
-          return false;
-      } catch {
-        return false;
-      }
-    }
-    return true;
+    return this.compositeHandler.areDependenciesSatisfied(dependencies, ctx);
   }
 
   protected getStepLock(
     task: TaskModel,
     stepIndex: number | undefined
   ): string | undefined {
-    if (task.atomicity !== TaskType.COMPOSITE) return undefined;
-    const steps = this.normalizeSteps(task.steps);
-    if (!steps.length) return undefined;
-    const index = stepIndex == null ? 0 : stepIndex;
-    const step = steps[index];
-    return step?.lock;
+    return this.compositeHandler.getStepLock(task, stepIndex);
   }
 
   protected async hasLockConflict(
@@ -690,29 +1033,7 @@ export class TaskEngine<
     stepIndex: number | undefined,
     ctx: Context
   ): Promise<boolean> {
-    const candidateLocks = [
-      task.lock,
-      this.getStepLock(task, stepIndex),
-    ].filter((value): value is string => !!value && typeof value === "string");
-    if (!candidateLocks.length) return false;
-
-    const runningTasks = await this.tasks
-      .select()
-      .where(Condition.attribute<TaskModel>("status").eq(TaskStatus.RUNNING))
-      .execute(ctx);
-    for (const running of runningTasks) {
-      if (running.id === task.id) continue;
-      const runningLocks = [
-        running.lock,
-        this.getStepLock(running, running.currentStep),
-      ].filter(
-        (value): value is string => !!value && typeof value === "string"
-      );
-      if (runningLocks.some((lock) => candidateLocks.includes(lock))) {
-        return true;
-      }
-    }
-    return false;
+    return this.compositeHandler.hasLockConflict(task, stepIndex, ctx);
   }
 
   protected async isRunnable(task: TaskModel, ctx: Context): Promise<boolean> {
@@ -731,14 +1052,11 @@ export class TaskEngine<
   }
 
   protected getCompositeStepConcurrencyLimit(): number {
-    const limit = this.config.maxConcurrentCompositeSteps ?? -1;
-    if (limit === 0) return 1;
-    if (limit < 0) return Number.POSITIVE_INFINITY;
-    return Math.max(1, limit);
+    return this.compositeHandler.getCompositeStepConcurrencyLimit();
   }
 
   protected isConcurrentCompositeStep(step: TaskStepSpecModel): boolean {
-    return Boolean(step.allowConcurrent && step.lock);
+    return this.compositeHandler.isConcurrentCompositeStep(step);
   }
 
   protected createCompositeStepContext(
@@ -746,59 +1064,84 @@ export class TaskEngine<
     stepIndex: number,
     concurrent = false
   ): TaskContext {
-    // Sequential steps use the task context itself. Steps of a concurrent batch run at the same
-    // time, so they get a view over that same context in which only the per-step keys
-    // (step index, logger view, step schedulers) are local and can't be overwritten by siblings.
-    if (concurrent) return TaskContext.forStep(context, stepIndex);
-    return TaskEngine.createTaskContext(context, { step: stepIndex });
+    return this.compositeHandler.createCompositeStepContext(
+      context,
+      stepIndex,
+      concurrent
+    );
   }
 
   protected async withStepWriteLock<T>(
     ctx: TaskContext,
     fn: () => Promise<T>
   ): Promise<T> {
-    const lock = ctx.stepWriteLock;
-    await lock.acquire();
-    try {
-      return await fn();
-    } finally {
-      lock.release();
-    }
+    return this.compositeHandler.withStepWriteLock(ctx, fn);
   }
 
   protected recalculateCompositeCurrentStep(
     steps: TaskStepSpecModel[],
     results: TaskStepResultModel[]
   ): number {
-    let next = 0;
-    while (next < steps.length) {
-      const result = results[next];
-      if (!result) break;
-      if (result.status === TaskStatus.FAILED && !steps[next]?.canFail) break;
-      next += 1;
-    }
-    return next;
+    return this.compositeHandler.recalculateCompositeCurrentStep(steps, results);
   }
 
   // -------------------------
   // Execution
   // -------------------------
 
+  /**
+   * @description Executes a claimed task through its handler or composite runner and persists its outcome.
+   * @summary Creates engine and task-scoped loggers correlated by `${task.id}|attempt:${task.attempt ?? 0}`, wrapping the engine logger in a {@link TaskLogger} sized by `config.loggingBufferTruncation` and `config.maxLoggingBuffer`. Builds a {@link TaskContext} whose `pipe` serializes appends through a per-task queue (calling {@link TaskEngine.appendLog} then `emitLog`) so buffered logs keep order, whose `flush` binds `this.logger.flush(this.pipe)` to the context, and whose progress/heartbeat callbacks route to the engine. Emits `RUNNING`; composite tasks delegate to the composite handler, while regular handlers run inside {@link runWithTaskLogContext} with the task logger and flush callback so handler `this.log` calls reach the task buffer. Buffered logs are flushed before persisting the final state and before emitting engine-generated retry/failure logs or status events, preserving chronological ordering. Errors flush best-effort, handle task state changes, run the handler `catch` hook under the same ambient context, and either schedule a retry (`WAITING_RETRY`) or mark the task `FAILED` after flushing buffered logs first.
+   * @param {TaskModel} task - The task claimed for execution in `RUNNING` state.
+   * @returns {Promise<void>} Resolves when the task outcome has been persisted and emitted.
+   * @mermaid
+   * sequenceDiagram
+   *   autonumber
+   *   participant Loop
+   *   participant Engine as TaskEngine
+   *   participant Handler
+   *   participant Repo as TaskRepository
+   *   Loop->>Engine: executeClaimed(task)
+   *   activate Engine
+   *   Engine->>Engine: build correlated TaskLogger and TaskContext
+   *   Engine->>Repo: emit RUNNING status event
+   *   alt composite task
+   *     Engine->>Engine: compositeHandler.runComposite(task, taskCtx)
+   *   else regular handler
+   *     Engine->>Handler: runWithTaskLogContext(handler.run)
+   *     activate Handler
+   *     Handler-->>Engine: output or error
+   *     deactivate Handler
+   *     Engine->>Engine: taskCtx.flush()
+   *   end
+   *   alt success
+   *     Engine->>Repo: update SUCCEEDED and emit status
+   *   else error
+   *     Engine->>Engine: flush, handle state change or retry/fail
+   *     Engine->>Repo: update WAITING_RETRY or FAILED and emit status
+   *   end
+   *   deactivate Engine
+   */
   protected async executeClaimed(task: TaskModel): Promise<void> {
-    const { ctx, log } = (await this.logCtx([], task.classification, true)).for(
-      this.executeClaimed
-    );
+    const { ctx, log: engineLog } = (
+      await this.logCtx([], task.classification, true)
+    ).for(this.executeClaimed);
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const engine = this;
     let logPipeQueue: Promise<void> = Promise.resolve();
+    const correlationId = `${task.id}|attempt:${task.attempt ?? 0}`;
+    const taskLogBase = (engineLog.for as any)({ correlationId });
+    const taskLogger = new TaskLogger(
+      taskLogBase,
+      this.config.loggingBufferTruncation,
+      this.config.maxLoggingBuffer,
+      undefined,
+      { taskId: task.id, attempt: task.attempt }
+    );
     const taskCtx: TaskContext = new TaskContext(ctx).accumulate({
       taskId: task.id,
       stepWriteLock: new Lock(),
-      logger: new TaskLogger(
-        log,
-        this.config.streamBufferSize,
-        this.config.maxLoggingBuffer
-      ),
+      logger: taskLogger,
       attempt: task.attempt,
       resultCache: { "task.attempt": task.attempt },
       pipe: async function (this: TaskContext, ...args: any[]): Promise<void> {
@@ -813,12 +1156,12 @@ export class TaskEngine<
           // Keep the original task object reference updated so composite execution doesn't
           // overwrite logTail with stale state.
           Object.assign(task, updated);
-          await engine.emitLog(this, task.id, logs);
+          if (logs.length) await engine.emitLog(this, task.id, logs);
         });
         await logPipeQueue;
       },
-      flush: async () => {
-        return taskCtx.logger.flush(taskCtx.pipe);
+      flush: async function (this: TaskContext) {
+        return this.logger.flush(this.pipe);
       },
       progress: async (data: any) => {
         await this.emitProgress(taskCtx, task.id, data);
@@ -834,6 +1177,7 @@ export class TaskEngine<
         }
       },
     }) as TaskContext;
+    const log = taskCtx.logger;
 
     await this.emitStatus(taskCtx, task, TaskStatus.RUNNING);
     let activeHandler:
@@ -850,7 +1194,7 @@ export class TaskEngine<
     try {
       let output: any;
       if (task.atomicity === TaskType.COMPOSITE) {
-        output = await this.runComposite(task, taskCtx);
+        output = await this.compositeHandler.runComposite(task, taskCtx);
         try {
           const latest = await this.tasks.read(task.id, taskCtx);
           Object.assign(task, latest);
@@ -872,7 +1216,10 @@ export class TaskEngine<
           throw new InternalError(
             `No task handler registered for type: ${task.classification}`
           );
-        output = await handler.run(task.input, taskCtx);
+        output = await runWithTaskLogContext(
+          { logger: taskCtx.logger, flush: () => taskCtx.flush() },
+          () => handler.run(task.input, taskCtx)
+        );
         // TaskHandlers shouldn't need to explicitly call ctx.flush().
         // Flush buffered logs before we persist final task state.
         await taskCtx.flush();
@@ -887,7 +1234,6 @@ export class TaskEngine<
 
       const persisted = await this.tasks.update(task, taskCtx);
       Object.assign(task, persisted);
-      taskCtx.logger.info(`task ${task.id} success state ${task.status}`);
       log.info(
         `task ${task.id} success state ${task.status} attempt ${task.attempt}`
       );
@@ -911,7 +1257,10 @@ export class TaskEngine<
         return;
       }
       try {
-        await activeHandler?.catch?.(activeInput, err, taskCtx);
+        await runWithTaskLogContext(
+          { logger: taskCtx.logger, flush: () => taskCtx.flush() },
+          () => activeHandler?.catch?.(activeInput, err, taskCtx)
+        );
       } catch (catchErr: unknown) {
         log.error("task handler catch() hook failed", catchErr as Error);
       }
@@ -948,6 +1297,7 @@ export class TaskEngine<
         log.warn(
           `task ${task.id} waiting retry state ${task.status} attempt ${task.attempt}`
         );
+        await taskCtx.flush();
         await taskCtx.pipe(LogLevel.warn, `Retry scheduled`, {
           nextRunAt,
           delayMs: delay,
@@ -972,6 +1322,7 @@ export class TaskEngine<
         log.error(
           `task ${task.id} failed state ${task.status} attempt ${task.attempt}`
         );
+        await taskCtx.flush();
         await taskCtx.pipe(
           LogLevel.error,
           `Task failed (max attempts reached)`,
@@ -1070,292 +1421,7 @@ export class TaskEngine<
     task: TaskModel,
     context: TaskContext
   ): Promise<any> {
-    const { ctx } = (
-      await this.logCtx([context], task.classification, true)
-    ).for(this.runComposite);
-    let steps = this.normalizeSteps(task.steps);
-    let idx = task.currentStep ?? 0;
-    const results = this.normalizeStepResults(task.stepResults);
-    const maxConcurrentSteps = this.getCompositeStepConcurrencyLimit();
-    const canBatchConcurrentSteps = maxConcurrentSteps > 1;
-
-    const cacheResult = (key: string, value: any) => {
-      context.cacheResult(key, value);
-      if (ctx instanceof TaskContext && ctx !== context) {
-        ctx.cacheResult(key, value);
-      }
-    };
-
-    const refreshFromTask = () => {
-      steps = this.normalizeSteps(task.steps);
-      for (let i = 0; i < results.length; i += 1) {
-        const existing = results[i];
-        if (existing?.status === TaskStatus.SUCCEEDED) {
-          const prevStep = steps[i];
-          if (!prevStep) continue;
-          const cacheKey = `${task.id}:step:${i}`;
-          cacheResult(prevStep.classification, existing.output);
-          cacheResult(cacheKey, existing.output);
-        }
-      }
-    };
-
-    const scheduleCompositeSteps = (
-      stepIndex: number,
-      taskStepContext: TaskContext
-    ) => {
-      taskStepContext.cache.put(
-        "scheduleCompositeSteps",
-        async (newSteps: TaskStepSpecModel[], ctx: TaskContext) => {
-          const log = ctx.logger.for("scheduleSteps.afterCurrent");
-          const normalizedNewSteps = this.normalizeSteps(newSteps);
-          if (!normalizedNewSteps.length) return;
-          const currentSteps = this.normalizeSteps(task.steps);
-          const insertionIndex = Math.min(stepIndex + 1, currentSteps.length);
-          currentSteps.splice(insertionIndex, 0, ...normalizedNewSteps);
-          task.steps = currentSteps;
-          const persisted = await this.tasks.update(task, context);
-          Object.assign(task, persisted);
-          refreshFromTask();
-          log.verbose(
-            `Inserted ${normalizedNewSteps.length} steps at index ${insertionIndex}`
-          );
-          const updateEvent = await this.persistEvent(
-            context,
-            task.id,
-            TaskEventType.UPDATE,
-            {
-              status: "update",
-              currentStep: stepIndex,
-              totalSteps: steps.length,
-              output: {
-                added: normalizedNewSteps.length,
-                insertionIndex,
-              },
-            }
-          );
-          this.bus.emit(updateEvent, context);
-        }
-      );
-
-      taskStepContext.cache.put(
-        "scheduleCompositeStepsAtEnd",
-        async (newSteps: TaskStepSpecModel[], ctx: TaskContext) => {
-          const log = ctx.logger.for("scheduleSteps.atEnd");
-          const normalizedNewSteps = this.normalizeSteps(newSteps);
-          if (!normalizedNewSteps.length) return;
-          const currentSteps = this.normalizeSteps(task.steps);
-          const insertionIndex = currentSteps.length;
-          currentSteps.push(...normalizedNewSteps);
-          task.steps = currentSteps;
-          const persisted = await this.tasks.update(task, context);
-          Object.assign(task, persisted);
-          refreshFromTask();
-          log.verbose(
-            `Appended ${normalizedNewSteps.length} steps at tail (index ${insertionIndex})`
-          );
-          const updateEvent = await this.persistEvent(
-            context,
-            task.id,
-            TaskEventType.UPDATE,
-            {
-              status: "update",
-              currentStep: stepIndex,
-              totalSteps: steps.length,
-              output: {
-                added: normalizedNewSteps.length,
-                insertionIndex,
-              },
-            }
-          );
-          this.bus.emit(updateEvent, context);
-        }
-      );
-    };
-
-    const runSingleStep = async (
-      stepIndex: number,
-      concurrent = false
-    ): Promise<void> => {
-      const step = steps[stepIndex];
-      const handler = this.registry.get(step.classification);
-      if (!handler) {
-        throw new Error(
-          `No task handler registered for composite step: ${step.classification}`
-        );
-      }
-
-      const taskStepContext = this.createCompositeStepContext(
-        context,
-        stepIndex,
-        concurrent
-      );
-      scheduleCompositeSteps(stepIndex, taskStepContext);
-
-      const dependencies = this.normalizeDependencies(step.dependsOn);
-      const dependenciesSatisfied = await this.areDependenciesSatisfied(
-        dependencies,
-        taskStepContext
-      );
-      if (!dependenciesSatisfied) {
-        taskStepContext.reschedule(
-          new Date(Date.now() + this.config.pollMsIdle),
-          `Waiting dependencies for step ${stepIndex} (${step.classification})`
-        );
-      }
-
-      const lockConflict = await this.hasLockConflict(task, stepIndex, taskStepContext);
-      if (lockConflict) {
-        taskStepContext.reschedule(
-          new Date(Date.now() + this.config.pollMsIdle),
-          `Waiting lock for step ${stepIndex} (${step.classification})`
-        );
-      }
-
-      await this.withStepWriteLock(taskStepContext, async () => {
-        task.currentStep = stepIndex;
-        const persistedCurrent = await this.tasks.update(task, context);
-        Object.assign(task, persistedCurrent);
-      });
-      await taskStepContext.progress({
-        currentStep: stepIndex,
-        totalSteps: steps.length,
-      });
-
-      await taskStepContext.pipe([
-        LogLevel.info,
-        `Composite step ${stepIndex + 1}/${steps.length}: ${step.classification}`,
-      ]);
-
-      const stepMaxAttempts = step.maxAttempts ?? 1;
-      let stepAttempt = 0;
-      let lastStepErr: any;
-
-      while (stepAttempt < stepMaxAttempts) {
-        try {
-          const out = await handler.run(step.input, taskStepContext);
-          await taskStepContext.flush();
-
-          const now = new Date();
-          results[stepIndex] = new TaskStepResultModel({
-            status: TaskStatus.SUCCEEDED,
-            output: out,
-            attempt: stepAttempt + 1,
-            createdAt: now,
-            updatedAt: now,
-          });
-          const cacheKey = `${task.id}:step:${stepIndex}`;
-          cacheResult(step.classification, out);
-          cacheResult(cacheKey, out);
-
-          await this.withStepWriteLock(taskStepContext, async () => {
-            task.stepResults = results;
-            task.currentStep = this.recalculateCompositeCurrentStep(steps, results);
-            const persisted = await this.tasks.update(task, context);
-            Object.assign(task, persisted);
-          });
-
-          await this.emitProgress(taskStepContext, task.id, {
-            currentStep: task.currentStep ?? stepIndex + 1,
-            totalSteps: steps.length,
-            output: out,
-          });
-          lastStepErr = undefined;
-          break;
-        } catch (err: any) {
-          stepAttempt += 1;
-          lastStepErr = err;
-          if (stepAttempt < stepMaxAttempts) {
-            const stepBackoff = this.normalizeBackoff(step.backoff ?? task.backoff);
-            const delay = computeBackoffMs(stepAttempt, stepBackoff);
-            await taskStepContext.pipe(
-              LogLevel.warn,
-              `Composite step ${stepIndex} attempt ${stepAttempt}/${stepMaxAttempts} failed, retrying in ${delay}ms`,
-              { classification: step.classification, attempt: stepAttempt, delay }
-            );
-            await sleep(delay);
-            await taskStepContext.heartbeat();
-          }
-        }
-      }
-
-      if (lastStepErr) {
-        const now = new Date();
-        const canFail = step.canFail === true;
-        const serializedErr = serializeError(lastStepErr);
-        results[stepIndex] = new TaskStepResultModel({
-          status: TaskStatus.FAILED,
-          error: serializedErr,
-          attempt: stepAttempt,
-          createdAt: now,
-          updatedAt: now,
-        });
-        if (canFail) {
-          try {
-            await handler.catch?.(step.input, lastStepErr, taskStepContext);
-          } catch (catchErr) {
-            ctx.logger.warn("composite step catch() hook failed", {
-              error: catchErr,
-            });
-          }
-        }
-
-        await this.withStepWriteLock(taskStepContext, async () => {
-          task.stepResults = results;
-          task.error = canFail ? undefined : serializedErr;
-          task.currentStep = this.recalculateCompositeCurrentStep(steps, results);
-          const persisted = await this.tasks.update(task, context);
-          Object.assign(task, persisted);
-        });
-
-        if (!canFail) {
-          throw lastStepErr;
-        }
-      }
-    };
-
-    const runConcurrentBatch = async (indices: number[]): Promise<void> => {
-      const batch = indices.map((stepIndex) => runSingleStep(stepIndex, true));
-      const settled = await Promise.allSettled(batch);
-      const hardFailure = settled.find((result) => result.status === "rejected");
-      if (hardFailure && hardFailure.status === "rejected") {
-        throw hardFailure.reason;
-      }
-    };
-
-    refreshFromTask();
-
-    while (idx < steps.length) {
-      const step = steps[idx];
-      if (this.isConcurrentCompositeStep(step) && canBatchConcurrentSteps) {
-        const batchLock = step.lock;
-        const batchIndices = [idx];
-        for (
-          let cursor = idx + 1;
-          cursor < steps.length && batchIndices.length < maxConcurrentSteps;
-          cursor += 1
-        ) {
-          const candidate = steps[cursor];
-          if (!this.isConcurrentCompositeStep(candidate)) break;
-          if (candidate.lock !== batchLock) break;
-          if (candidate.dependsOn?.length) break;
-          batchIndices.push(cursor);
-        }
-
-        if (batchIndices.length > 1) {
-          await runConcurrentBatch(batchIndices);
-          steps = this.normalizeSteps(task.steps);
-          idx = this.recalculateCompositeCurrentStep(steps, results);
-          continue;
-        }
-      }
-
-      await runSingleStep(idx);
-      steps = this.normalizeSteps(task.steps);
-      idx = this.recalculateCompositeCurrentStep(steps, results);
-    }
-
-    return { stepResults: results };
+    return this.compositeHandler.runComposite(task, context);
   }
 
   protected normalizeBackoff(
@@ -1376,63 +1442,50 @@ export class TaskEngine<
   protected normalizeSteps(
     steps: TaskStepSpecModel[] | string | undefined
   ): TaskStepSpecModel[] {
-    if (!steps) return [];
-    let payload: any = steps;
-    if (typeof payload === "string") {
-      try {
-        payload = JSON.parse(payload);
-      } catch {
-        return [];
-      }
-    }
-    if (payload instanceof Set) payload = Array.from(payload);
-    if (!Array.isArray(payload)) return [];
-    return payload.map((step) => {
-      if (step instanceof TaskStepSpecModel) return step;
-      let value: any = step;
-      if (typeof value === "string") {
-        try {
-          value = JSON.parse(value);
-        } catch {
-          value = {};
-        }
-      }
-      return new TaskStepSpecModel(value);
-    });
+    return this.compositeHandler.normalizeSteps(steps);
   }
 
   protected normalizeStepResults(
     results: TaskStepResultModel[] | string | undefined
   ): TaskStepResultModel[] {
-    if (!results) return [];
-    let payload: any = results;
-    if (typeof payload === "string") {
-      try {
-        payload = JSON.parse(payload);
-      } catch {
-        return [];
-      }
-    }
-    if (payload instanceof Set) payload = Array.from(payload);
-    if (!Array.isArray(payload)) return [];
-    return payload.map((result) => {
-      if (result instanceof TaskStepResultModel) return result;
-      let value: any = result;
-      if (typeof value === "string") {
-        try {
-          value = JSON.parse(value);
-        } catch {
-          value = {};
-        }
-      }
-      return new TaskStepResultModel(value);
-    });
+    return this.compositeHandler.normalizeStepResults(results);
   }
 
   // -------------------------
   // Events + log tail persistence
   // -------------------------
 
+  /**
+   * @description Serializes a task log write behind the appropriate context lock.
+   * @summary When `ctx` is a {@link TaskContext} carrying a `stepWriteLock`, delegates to {@link TaskEngine.withStepWriteLock} so concurrent composite steps using the same context serialize their log-tail updates. Otherwise acquires the engine-level `lock`, runs `fn`, and releases the lock in a `finally` block.
+   * @template T - The resolved value type of the guarded write.
+   * @param {TaskContext | Context} ctx - The context carrying the optional step write lock.
+   * @param {function(): Promise<T>} fn - The asynchronous log write to execute under the lock.
+   * @returns {Promise<T>} A promise resolving with the result of `fn`.
+   */
+  protected async withLogWriteLock<T>(
+    ctx: TaskContext | Context,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    if (ctx instanceof TaskContext && ctx.getOrUndefined("stepWriteLock" as any)) {
+      return this.withStepWriteLock(ctx, fn);
+    }
+    await this.lock.acquire();
+    try {
+      return await fn();
+    } finally {
+      this.lock.release();
+    }
+  }
+
+  /**
+   * @description Appends task log entries to the task's persisted log tail under a write lock.
+   * @summary Normalizes single tuples, multi-tuple arrays or {@link TaskLogTuple} entries into {@link TaskLogEntryModel} records. An explicit step (present when the tuple has at least four elements) wins; otherwise the context step (`ctx.step` for a {@link TaskContext}) is used, and any missing timestamp defaults to `new Date()`. The append runs through {@link TaskEngine.withLogWriteLock}, keeps only the last `config.logTailMax` entries, and persists the task. On persistence failure it rolls the in-memory `task.logTail` back to its previous value, increments `droppedTaskLogs` by the number of entries, reports the failure via the task logger's `reportFailure` when available (otherwise logs an engine error with `taskId` and `dropped` metadata), and returns `[task, []]` so execution can continue.
+   * @param {TaskContext | Context} ctx - The context supplying optional step and logger/error reporting.
+   * @param {TaskModel} task - The task whose `logTail` is updated.
+   * @param {Array} logEntries - One log tuple (`[level, msg, meta?, step?, ts?]`) or a list of tuples to append.
+   * @returns {Promise<Array>} A two-element `[task, entries]` tuple with the persisted task and newly appended entries, or `[task, []]` when nothing was appended or persistence failed.
+   */
   protected async appendLog(
     ctx: TaskContext | Context,
     task: TaskModel,
@@ -1441,42 +1494,54 @@ export class TaskEngine<
       | [LogLevel, string, any]
       | ([LogLevel, string] | [LogLevel, string, any] | TaskLogTuple)[]
   ): Promise<[TaskModel, TaskLogEntryModel[]]> {
+    if (Array.isArray(logEntries) && logEntries.length === 0)
+      return [task, []];
     const isMulti = Array.isArray(logEntries) && Array.isArray(logEntries[0]);
-    // currentStep equals steps.length once every step concluded: tag those with the last step
-    const currentStep =
-      task.currentStep != null
-        ? Math.max(
-            0,
-            Math.min(task.currentStep, this.normalizeSteps(task.steps).length - 1)
-          )
-        : undefined;
-    const step =
-      task.atomicity === TaskType.COMPOSITE
-        ? ctx instanceof TaskContext
-          ? (ctx.step ?? currentStep)
-          : currentStep
-        : undefined;
-    const entries = (
-      (isMulti ? logEntries : [logEntries]) as TaskLogTuple[]
-    ).map(([level, msg, meta, entryStep]) => {
-      return new TaskLogEntryModel({
-        level,
-        msg,
-        meta,
-        // entries buffered by a step-scoped logger carry the step that produced them
-        step: step === undefined ? undefined : (entryStep ?? step),
-      });
-    });
-
+    const entries = ((isMulti ? logEntries : [logEntries]) as TaskLogTuple[]).map(
+      (tuple) => {
+        const [level, msg, meta] = tuple;
+        const hasExplicitStep = tuple.length >= 4;
+        const step = hasExplicitStep
+          ? tuple[3]
+          : ctx instanceof TaskContext
+            ? ctx.step
+            : undefined;
+        const ts = tuple[4] ?? new Date();
+        return new TaskLogEntryModel({ ts, level, msg, meta, step });
+      }
+    );
+    let previousTail: TaskLogEntryModel[] | undefined;
     try {
-      return await this.withStepWriteLock(ctx as TaskContext, async () => {
-        const nextTail = [...(task.logTail ?? []), ...entries].slice(
+      return await this.withLogWriteLock(ctx, async () => {
+        previousTail = task.logTail ?? [];
+        const nextTail = [...previousTail, ...entries].slice(
           -this.config.logTailMax
         );
         task.logTail = nextTail;
         return [await this.tasks.update(task, ctx), entries];
       });
-    } catch {
+    } catch (err: unknown) {
+      if (previousTail !== undefined) task.logTail = previousTail;
+      this.droppedTaskLogs += entries.length;
+      const logger: any =
+        ctx instanceof TaskContext ? (ctx.logger as any) : undefined;
+      if (logger && typeof logger.reportFailure === "function") {
+        logger.reportFailure(err, entries.length, { taskId: task.id });
+      } else {
+        const failureMeta = { taskId: task.id, dropped: entries.length };
+        if (err instanceof Error) {
+          this.log.error(
+            `Failed to persist task logs (${entries.length} entries dropped)`,
+            err,
+            failureMeta
+          );
+        } else {
+          this.log.error(
+            `Failed to persist task logs (${entries.length} entries dropped)`,
+            failureMeta
+          );
+        }
+      }
       return [task, []];
     }
   }

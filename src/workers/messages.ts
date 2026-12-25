@@ -1,7 +1,13 @@
 import { LogLevel } from "@decaf-ts/logging";
 import { TaskStateChangeRequest } from "../tasks/TaskStateChangeError";
 
-export type WorkerLogEntry = [LogLevel, string] | [LogLevel, string, any];
+// WorkerLogEntry extends the legacy [level, msg] and [level, msg, meta] tuples
+// with an optional fourth step index and fifth timestamp (Date), matching the
+// five-element TaskLogTuple so worker-buffered task logs keep step attribution.
+export type WorkerLogEntry =
+  | [LogLevel, string]
+  | [LogLevel, string, any]
+  | [LogLevel, string, any, number?, Date?];
 
 export interface WorkerJobPayload {
   jobId: string;

@@ -61,10 +61,10 @@ function configFor(
     leaseMs: 250,
     pollMsIdle: 5,
     pollMsBusy: 2,
-    logTailMax: 100,
+    logTailMax: 1000,
     streamBufferSize: 50,
-    maxLoggingBuffer: 200,
-    loggingBufferTruncation: 10,
+    maxLoggingBuffer: 400,
+    loggingBufferTruncation: 200,
     gracefulShutdownMsTimeout: 1000,
   };
 }

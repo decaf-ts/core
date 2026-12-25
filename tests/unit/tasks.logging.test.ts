@@ -110,11 +110,43 @@ describe("tasks logging", () => {
       expect.not.objectContaining({ timestamp: false, logLevel: false })
     );
     expect(base.info).toHaveBeenCalledTimes(1);
-    expect(base.info.mock.calls[0][0]).toEqual(expect.stringContaining("hello"));
+    expect(base.info.mock.calls[0][0]).toBe("hello");
     expect(base.info.mock.calls[0][0]).toEqual(
       expect.not.stringContaining("2020-01-01")
     );
     expect(base.info.mock.calls[0][1]).toEqual({ ok: true });
+  });
+
+  it("replays raw five-element tuples without embedding level or timestamp in the message", async () => {
+    const base = new TestLogger();
+    const pipe = getLogPipe(base, {
+      logProgress: false,
+      logStatus: false,
+      style: false,
+    });
+    const ts = new Date("2020-01-01T00:00:00.000Z");
+    const logEvent = new TaskEventModel({
+      taskId: "task-raw",
+      classification: TaskEventType.LOG,
+      payload: [
+        [LogLevel.info, "raw-info", { channel: "stdout" }, 0, ts],
+        [LogLevel.warn, "raw-warn", { channel: "stderr" }, undefined, ts],
+        [LogLevel.error, "raw-error", { err: true }, 2, ts],
+        [LogLevel.verbose, "raw-verbose", { v: 1 }, 1, ts],
+      ],
+    });
+
+    await pipe(logEvent);
+
+    expect(base.info).toHaveBeenCalledWith("raw-info", { channel: "stdout" });
+    expect(base.warn).toHaveBeenCalledWith("raw-warn", { channel: "stderr" });
+    expect(base.error).toHaveBeenCalledWith("raw-error", { err: true });
+    expect(base.verbose).toHaveBeenCalledWith("raw-verbose", 1, { v: 1 });
+    for (const method of [base.info, base.warn, base.error, base.verbose]) {
+      for (const call of method.mock.calls) {
+        expect(call[0]).not.toMatch(/INFO|WARN|ERROR|VERBOSE|\d{4}-\d{2}-\d{2}/);
+      }
+    }
   });
 
   it("UPDATE event logs step change when logProgress is true", async () => {

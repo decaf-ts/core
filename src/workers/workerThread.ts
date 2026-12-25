@@ -22,6 +22,7 @@ import {
 import { Logging } from "@decaf-ts/logging";
 import { TaskStateChangeError } from "../tasks/TaskStateChangeError";
 import { TaskContext } from "../tasks/TaskContext";
+import { runWithTaskLogContext } from "../tasks/ambient";
 
 const initialPort = parentPort;
 if (!initialPort) {
@@ -120,6 +121,13 @@ function post(message: WorkerToMainMessage) {
   port.postMessage(message);
 }
 
+/**
+ * @description Builds a worker-to-main log message for a job.
+ * @summary Wraps the job id and log entries into the `log` message shape tagged with the current worker id.
+ * @param {string} jobId - The id of the job that produced the entries.
+ * @param {WorkerLogEntry[]} entries - The buffered log tuples to forward.
+ * @returns {WorkerToMainMessage} The log message ready to post to the main thread.
+ */
 function toLogMessage(
   jobId: string,
   entries: WorkerLogEntry[]
@@ -143,6 +151,12 @@ getAdapter()
     });
   });
 
+/**
+ * @description Runs one task job inside the worker thread and reports its outcome to the main thread.
+ * @summary Resolves the adapter and registered handler for the job classification, then creates a task-scoped {@link TaskLogger} from the worker logger bound with `correlationId: `${job.taskId}|attempt:${job.attempt ?? 0}`` and the job's `loggingBufferTruncation`/`maxLoggingBuffer` sizes. Builds a worker {@link TaskContext} whose `pipe` posts normalized log tuples (skipping empty batches), whose `flush` drains the logger and posts the drained tuples, and whose progress/heartbeat callbacks post the matching worker messages. The handler `run` executes inside {@link runWithTaskLogContext} with the task logger and flush callback so handler `this.log` calls reach the worker log pipe; buffered logs are flushed before posting success, state-change or error results.
+ * @param {WorkerJobPayload} job - The job payload dispatched from the main thread.
+ * @returns {Promise<void>} Resolves after the result (or error) is posted to the main thread.
+ */
 async function runJob(job: WorkerJobPayload) {
   await getAdapter();
   const registry = await registryPromise;
@@ -152,10 +166,15 @@ async function runJob(job: WorkerJobPayload) {
       `No task handler registered for type: ${job.classification}`
     );
   }
+  const taskLogBase = (workerLogger.for as any)({
+    correlationId: `${job.taskId}|attempt:${job.attempt ?? 0}`,
+  });
   const taskLogger = new TaskLogger(
-    workerLogger,
-    job.streamBufferSize,
-    job.maxLoggingBuffer
+    taskLogBase,
+    job.loggingBufferTruncation,
+    job.maxLoggingBuffer,
+    undefined,
+    { taskId: job.taskId, attempt: job.attempt }
   );
 
   const postLogs = async (entries: WorkerLogEntry[]) => {
@@ -209,7 +228,10 @@ async function runJob(job: WorkerJobPayload) {
   }) as TaskContext;
 
   try {
-    const output = await handler.run(job.input, ctx);
+    const output = await runWithTaskLogContext(
+      { logger: ctx.logger, flush: () => ctx.flush() },
+      () => handler.run(job.input, ctx)
+    );
     await ctx.flush();
     post({
       type: "result",

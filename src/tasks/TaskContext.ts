@@ -32,8 +32,14 @@ export class TaskContext extends Context<TaskFlags> {
     return fn.bind(this);
   }
 
+  /**
+   * @description Invokes the cached task log flush closure using this context as `this`.
+   * @summary When a `flush` flag is present and callable, invokes it with this {@link TaskContext} as `this` so the closure can read `this.logger` and `this.pipe`; when no callable flush flag is configured it returns `undefined` instead of throwing.
+   * @returns {Promise<void> | undefined} The result of the configured flush callback, or `undefined` when none is configured.
+   */
   flush() {
-    return this.get("flush")();
+    const flush = this.get("flush") as any;
+    return typeof flush === "function" ? flush.call(this) : undefined;
   }
 
   get attempt(): number {

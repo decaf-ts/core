@@ -1,0 +1,492 @@
+import {
+  AttributeBuilder as AttributeBuilderImpl,
+  ModelBuilder as ModelBuilderImpl,
+} from "@decaf-ts/decorator-validation";
+import {
+  column,
+  createdAt,
+  createdBy,
+  manyToMany,
+  manyToOne,
+  noValidateOn,
+  noValidateOnCreate,
+  noValidateOnCreateUpdate,
+  noValidateOnUpdate,
+  oneToMany,
+  oneToOne,
+  table,
+  unique,
+  updatedAt,
+  updatedBy,
+} from "../model/decorators";
+
+/**
+ * @description Resolves the attribute builder for a model property
+ * @summary Returns the existing `AttributeBuilder` stored on the builder's
+ * attributes map when present, otherwise creates one by delegating to
+ * `builder.attribute(attr, Object)`. This keeps repeated decorator calls for
+ * the same property attached to one attribute builder.
+ * @param {any} builder - The `ModelBuilder` instance being extended.
+ * @param {any} attr - The model property key to resolve.
+ * @returns {any} The existing or newly created attribute builder for `attr`.
+ * @function ensureAttributeBuilder
+ * @memberOf module:core
+ */
+const ensureAttributeBuilder = (builder: any, attr: any) => {
+  const attributes = builder.attributes as Map<any, any> | undefined;
+  if (attributes?.has(attr)) return attributes.get(attr);
+  return builder.attribute(attr, Object);
+};
+
+/**
+ * @description Applies a property decorator to a model builder attribute
+ * @summary Ensures the attribute builder for `attr` exists, applies
+ * `decorator` to it, and returns the originating `ModelBuilder` so builder
+ * calls remain chainable.
+ * @param {any} builder - The `ModelBuilder` instance being extended.
+ * @param {any} attr - The model property key receiving the decorator.
+ * @param {PropertyDecorator} decorator - The property decorator to apply.
+ * @returns {any} The original `ModelBuilder` instance for chaining.
+ * @function applyAttributeDecorator
+ * @memberOf module:core
+ */
+const applyAttributeDecorator = (
+  builder: any,
+  attr: any,
+  decorator: PropertyDecorator
+) => {
+  ensureAttributeBuilder(builder, attr).decorate(decorator);
+  return builder;
+};
+
+/**
+ * @description Reference to the decorator-validation `ModelBuilder` prototype
+ * @summary Used by this module to install core persistence decorators as
+ * chainable `ModelBuilder` methods on every builder instance.
+ * @constant builderPrototype
+ * @memberOf module:core
+ */
+const builderPrototype = ModelBuilderImpl.prototype as ModelBuilderImpl<any>;
+
+/**
+ * @description Sets the database table name for the model being built
+ * @summary Applies the `@table()` class decorator to the built model and
+ * returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} tableName - The database table name.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function table
+ * @memberOf module:core
+ */
+builderPrototype.table = function (tableName: string) {
+  this.decorateClass(table(tableName));
+  return this;
+};
+
+/**
+ * @description Marks a model property as unique
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@unique()` property decorator, and returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key to mark as unique.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function unique
+ * @memberOf module:core
+ */
+builderPrototype.unique = function (attr: any) {
+  return applyAttributeDecorator(this, attr, unique());
+};
+
+/**
+ * @description Marks a model property as the `createdBy` ownership property
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@createdBy()` property decorator, and returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key storing the creating identity.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function createdBy
+ * @memberOf module:core
+ */
+builderPrototype.createdBy = function (attr: any) {
+  return applyAttributeDecorator(this, attr, createdBy());
+};
+
+/**
+ * @description Marks a model property as the `updatedBy` ownership property
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@updatedBy()` property decorator, and returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key storing the updating identity.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function updatedBy
+ * @memberOf module:core
+ */
+builderPrototype.updatedBy = function (attr: any) {
+  return applyAttributeDecorator(this, attr, updatedBy());
+};
+
+/**
+ * @description Marks a model property as the creation timestamp
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@createdAt()` property decorator, and returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key storing the creation timestamp.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function createdAt
+ * @memberOf module:core
+ */
+builderPrototype.createdAt = function (attr: any) {
+  return applyAttributeDecorator(this, attr, createdAt());
+};
+
+/**
+ * @description Marks a model property as the update timestamp
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@updatedAt()` property decorator, and returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key storing the update timestamp.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function updatedAt
+ * @memberOf module:core
+ */
+builderPrototype.updatedAt = function (attr: any) {
+  return applyAttributeDecorator(this, attr, updatedAt());
+};
+
+/**
+ * @description Declares a one-to-one relation on a model property
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@oneToOne()` property decorator with the supplied relation options, and
+ * returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key holding the relation.
+ * @param {any} clazz - The related model constructor or a factory returning it.
+ * @param {any} [cascade] - Optional cascade configuration; uses the decorator default when omitted.
+ * @param {boolean} [populate] - Optional population flag; uses the decorator default when omitted.
+ * @param {any} [joinColumnOpts] - Optional join column options forwarded to `@oneToOne()`.
+ * @param {string} [fk] - Optional foreign key name forwarded to `@oneToOne()`.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function oneToOne
+ * @memberOf module:core
+ */
+builderPrototype.oneToOne = function (
+  attr: any,
+  clazz: any,
+  cascade?: any,
+  populate?: boolean,
+  joinColumnOpts?: any,
+  fk?: string
+) {
+  return applyAttributeDecorator(
+    this,
+    attr,
+    oneToOne(clazz, cascade, populate, joinColumnOpts, fk)
+  );
+};
+
+/**
+ * @description Declares a one-to-many relation on a model property
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@oneToMany()` property decorator with the supplied relation options, and
+ * returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key holding the relation.
+ * @param {any} clazz - The related model constructor or a factory returning it.
+ * @param {any} [cascade] - Optional cascade configuration; uses the decorator default when omitted.
+ * @param {boolean} [populate] - Optional population flag; uses the decorator default when omitted.
+ * @param {any} [joinTableOpts] - Optional join table options forwarded to `@oneToMany()`.
+ * @param {string} [fk] - Optional foreign key name forwarded to `@oneToMany()`.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function oneToMany
+ * @memberOf module:core
+ */
+builderPrototype.oneToMany = function (
+  attr: any,
+  clazz: any,
+  cascade?: any,
+  populate?: boolean,
+  joinTableOpts?: any,
+  fk?: string
+) {
+  return applyAttributeDecorator(
+    this,
+    attr,
+    oneToMany(clazz, cascade, populate, joinTableOpts, fk)
+  );
+};
+
+/**
+ * @description Declares a many-to-one relation on a model property
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@manyToOne()` property decorator with the supplied relation options, and
+ * returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key holding the relation.
+ * @param {any} clazz - The related model constructor or a factory returning it.
+ * @param {any} [cascade] - Optional cascade configuration; uses the decorator default when omitted.
+ * @param {boolean} [populate] - Optional population flag; uses the decorator default when omitted.
+ * @param {any} [joinTableOpts] - Optional join table options forwarded to `@manyToOne()`.
+ * @param {string} [fk] - Optional foreign key name forwarded to `@manyToOne()`.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function manyToOne
+ * @memberOf module:core
+ */
+builderPrototype.manyToOne = function (
+  attr: any,
+  clazz: any,
+  cascade?: any,
+  populate?: boolean,
+  joinTableOpts?: any,
+  fk?: string
+) {
+  return applyAttributeDecorator(
+    this,
+    attr,
+    manyToOne(clazz, cascade, populate, joinTableOpts, fk)
+  );
+};
+
+/**
+ * @description Declares a many-to-many relation on a model property
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@manyToMany()` property decorator with the supplied relation options, and
+ * returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key holding the relation.
+ * @param {any} clazz - The related model constructor or a factory returning it.
+ * @param {any} [cascade] - Optional cascade configuration; uses the decorator default when omitted.
+ * @param {boolean} [populate] - Optional population flag; uses the decorator default when omitted.
+ * @param {any} [joinTableOpts] - Optional join table options forwarded to `@manyToMany()`.
+ * @param {string} [fk] - Optional foreign key name forwarded to `@manyToMany()`.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function manyToMany
+ * @memberOf module:core
+ */
+builderPrototype.manyToMany = function (
+  attr: any,
+  clazz: any,
+  cascade?: any,
+  populate?: boolean,
+  joinTableOpts?: any,
+  fk?: string
+) {
+  return applyAttributeDecorator(
+    this,
+    attr,
+    manyToMany(clazz, cascade, populate, joinTableOpts, fk)
+  );
+};
+
+/**
+ * @description Skips validation for selected operations on a model property
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@noValidateOn()` property decorator for the supplied operations, and
+ * returns the builder for chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key to exclude from validation.
+ * @param {...any} ops - The operation keys for which validation is skipped.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function noValidateOn
+ * @memberOf module:core
+ */
+builderPrototype.noValidateOn = function (attr: any, ...ops: any[]) {
+  return applyAttributeDecorator(this, attr, noValidateOn(...ops));
+};
+
+/**
+ * @description Skips create-time validation on a model property
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@noValidateOnCreate()` property decorator, and returns the builder for
+ * chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key to exclude from create validation.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function noValidateOnCreate
+ * @memberOf module:core
+ */
+builderPrototype.noValidateOnCreate = function (attr: any) {
+  return applyAttributeDecorator(this, attr, noValidateOnCreate());
+};
+
+/**
+ * @description Skips update-time validation on a model property
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@noValidateOnUpdate()` property decorator, and returns the builder for
+ * chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key to exclude from update validation.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function noValidateOnUpdate
+ * @memberOf module:core
+ */
+builderPrototype.noValidateOnUpdate = function (attr: any) {
+  return applyAttributeDecorator(this, attr, noValidateOnUpdate());
+};
+
+/**
+ * @description Skips create-time and update-time validation on a model property
+ * @summary Ensures the attribute builder for `attr` exists, applies the
+ * `@noValidateOnCreateUpdate()` property decorator, and returns the builder for
+ * chaining.
+ * @template M - The model type under construction.
+ * @param {string} attr - The model property key to exclude from create and update validation.
+ * @returns {ModelBuilder<M>} The builder instance for chaining.
+ * @function noValidateOnCreateUpdate
+ * @memberOf module:core
+ */
+builderPrototype.noValidateOnCreateUpdate = function (attr: any) {
+  return applyAttributeDecorator(this, attr, noValidateOnCreateUpdate());
+};
+
+/**
+ * @description Reference to the decorator-validation `AttributeBuilder` prototype
+ * @summary Used by this module to install core persistence decorators as
+ * chainable `AttributeBuilder` methods on every attribute builder instance.
+ * @constant attributeBuilderPrototype
+ * @memberOf module:core
+ */
+const attributeBuilderPrototype =
+  AttributeBuilderImpl.prototype as AttributeBuilderImpl<any, any, any>;
+
+/**
+ * @description Assigns a database column name to the current model attribute
+ * @summary Applies the `@column()` property decorator to the attribute under
+ * construction and returns the attribute builder for chaining.
+ * @template M - The model type whose attribute is being configured.
+ * @param {string} [columnName] - Optional column name; uses the decorator default when omitted.
+ * @returns {AttributeBuilder<M, any, any>} The attribute builder instance for chaining.
+ * @function column
+ * @memberOf module:core
+ */
+attributeBuilderPrototype.column = function (columnName?: string) {
+  this.decorate(column(columnName));
+  return this;
+};
+
+/**
+ * @description Marks the current model attribute as unique
+ * @summary Applies the `@unique()` property decorator to the attribute under
+ * construction and returns the attribute builder for chaining.
+ * @template M - The model type whose attribute is being configured.
+ * @returns {AttributeBuilder<M, any, any>} The attribute builder instance for chaining.
+ * @function unique
+ * @memberOf module:core
+ */
+attributeBuilderPrototype.unique = function () {
+  this.decorate(unique());
+  return this;
+};
+
+/**
+ * @description Marks the current attribute as the `createdBy` ownership property
+ * @summary Applies the `@createdBy()` property decorator to the attribute under
+ * construction and returns the attribute builder for chaining.
+ * @template M - The model type whose attribute is being configured.
+ * @returns {AttributeBuilder<M, any, any>} The attribute builder instance for chaining.
+ * @function createdBy
+ * @memberOf module:core
+ */
+attributeBuilderPrototype.createdBy = function () {
+  this.decorate(createdBy());
+  return this;
+};
+
+/**
+ * @description Marks the current attribute as the `updatedBy` ownership property
+ * @summary Applies the `@updatedBy()` property decorator to the attribute under
+ * construction and returns the attribute builder for chaining.
+ * @template M - The model type whose attribute is being configured.
+ * @returns {AttributeBuilder<M, any, any>} The attribute builder instance for chaining.
+ * @function updatedBy
+ * @memberOf module:core
+ */
+attributeBuilderPrototype.updatedBy = function () {
+  this.decorate(updatedBy());
+  return this;
+};
+
+/**
+ * @description Marks the current attribute as the creation timestamp
+ * @summary Applies the `@createdAt()` property decorator to the attribute under
+ * construction and returns the attribute builder for chaining.
+ * @template M - The model type whose attribute is being configured.
+ * @returns {AttributeBuilder<M, any, any>} The attribute builder instance for chaining.
+ * @function createdAt
+ * @memberOf module:core
+ */
+attributeBuilderPrototype.createdAt = function () {
+  this.decorate(createdAt());
+  return this;
+};
+
+/**
+ * @description Marks the current attribute as the update timestamp
+ * @summary Applies the `@updatedAt()` property decorator to the attribute under
+ * construction and returns the attribute builder for chaining.
+ * @template M - The model type whose attribute is being configured.
+ * @returns {AttributeBuilder<M, any, any>} The attribute builder instance for chaining.
+ * @function updatedAt
+ * @memberOf module:core
+ */
+attributeBuilderPrototype.updatedAt = function () {
+  this.decorate(updatedAt());
+  return this;
+};
+
+/**
+ * @description Skips validation for selected operations on the current attribute
+ * @summary Applies the `@noValidateOn()` property decorator for the supplied
+ * operations to the attribute under construction and returns the attribute
+ * builder for chaining.
+ * @template M - The model type whose attribute is being configured.
+ * @param {...any} ops - The operation keys for which validation is skipped.
+ * @returns {AttributeBuilder<M, any, any>} The attribute builder instance for chaining.
+ * @function noValidateOn
+ * @memberOf module:core
+ */
+attributeBuilderPrototype.noValidateOn = function (...ops: any[]) {
+  this.decorate(noValidateOn(...ops));
+  return this;
+};
+
+/**
+ * @description Skips create-time validation on the current attribute
+ * @summary Applies the `@noValidateOnCreate()` property decorator to the
+ * attribute under construction and returns the attribute builder for chaining.
+ * @template M - The model type whose attribute is being configured.
+ * @returns {AttributeBuilder<M, any, any>} The attribute builder instance for chaining.
+ * @function noValidateOnCreate
+ * @memberOf module:core
+ */
+attributeBuilderPrototype.noValidateOnCreate = function () {
+  this.decorate(noValidateOnCreate());
+  return this;
+};
+
+/**
+ * @description Skips update-time validation on the current attribute
+ * @summary Applies the `@noValidateOnUpdate()` property decorator to the
+ * attribute under construction and returns the attribute builder for chaining.
+ * @template M - The model type whose attribute is being configured.
+ * @returns {AttributeBuilder<M, any, any>} The attribute builder instance for chaining.
+ * @function noValidateOnUpdate
+ * @memberOf module:core
+ */
+attributeBuilderPrototype.noValidateOnUpdate = function () {
+  this.decorate(noValidateOnUpdate());
+  return this;
+};
+
+/**
+ * @description Skips create-time and update-time validation on the current attribute
+ * @summary Applies the `@noValidateOnCreateUpdate()` property decorator to the
+ * attribute under construction and returns the attribute builder for chaining.
+ * @template M - The model type whose attribute is being configured.
+ * @returns {AttributeBuilder<M, any, any>} The attribute builder instance for chaining.
+ * @function noValidateOnCreateUpdate
+ * @memberOf module:core
+ */
+attributeBuilderPrototype.noValidateOnCreateUpdate = function () {
+  this.decorate(noValidateOnCreateUpdate());
+  return this;
+};

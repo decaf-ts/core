@@ -38,6 +38,7 @@ type Seen = {
 // what each handler observed, per task id
 const seen: Record<string, Seen[]> = {};
 const sequentialCaches: Record<string, unknown[]> = {};
+const sequentialSteps: Record<string, number[]> = {};
 const appended: Record<string, boolean> = {};
 
 const parse = <T>(input: unknown): T =>
@@ -76,6 +77,7 @@ class ConcurrentProbe extends TaskHandler<ProbeInput, { label: string; step?: nu
 class SequentialSeed extends TaskHandler<unknown, string> {
   async run(_: unknown, ctx: TaskContext) {
     (sequentialCaches[ctx.taskId] = sequentialCaches[ctx.taskId] ?? []).push(ctx.cache);
+    (sequentialSteps[ctx.taskId] = sequentialSteps[ctx.taskId] ?? []).push(ctx.step as number);
     ctx.accumulate({ "cc-shared": "seeded" } as any);
     return "seeded";
   }
@@ -86,6 +88,7 @@ class SequentialSeed extends TaskHandler<unknown, string> {
 class SequentialCollect extends TaskHandler<{ labels: string[] }, Record<string, unknown>> {
   async run(input: { labels: string[] }, ctx: TaskContext) {
     (sequentialCaches[ctx.taskId] = sequentialCaches[ctx.taskId] ?? []).push(ctx.cache);
+    (sequentialSteps[ctx.taskId] = sequentialSteps[ctx.taskId] ?? []).push(ctx.step as number);
     const { labels } = parse<{ labels: string[] }>(input);
     return Object.fromEntries(
       labels.map((label) => [label, ctx.getOrUndefined(`cc-wrote-${label}` as any)])
@@ -260,7 +263,7 @@ describe("composite concurrent step batches", () => {
     expect(task.stepResults?.[3]?.output).toEqual({ a: 1, b: 2 });
   });
 
-  it("keeps sequential steps on the very same context, batch steps on per-step views", async () => {
+  it("puts sequential and batch steps on distinct per-step views with their own step index", async () => {
     const { task } = await run([
       sequential("cc-seed"),
       concurrent("cc-probe", { label: "a", delayMs: 60 }),
@@ -268,7 +271,8 @@ describe("composite concurrent step batches", () => {
       sequential("cc-collect", { labels: ["a", "b"] }),
     ]);
     const [before, after] = sequentialCaches[task.id];
-    expect(before).toBe(after);
+    expect(before).not.toBe(after);
+    expect(sequentialSteps[task.id]).toEqual([0, 3]);
     const probes = byLabel(task.id);
     expect(probes.a.cache).not.toBe(before);
     expect(probes.b.cache).not.toBe(before);

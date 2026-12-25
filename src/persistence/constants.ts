@@ -21,6 +21,24 @@ import { PreparedStatementKeys } from "../query/constants";
  */
 export const INDEX_SELF = "__self__";
 
+/**
+ * @description Context flag key for the conditional update guard
+ * @summary Key under which an update operation's context carries a {@link ConditionalUpdateGuard}. Adapters whose {@link Adapter.supportsConditionalUpdate} returns `true` read this flag and evaluate the guard against the authoritative stored record before persisting the update. When the guard returns `false`, the update is aborted with a `ConflictError` and no changes are written.
+ * @const CONDITIONAL_UPDATE_GUARD
+ * @memberOf module:core
+ */
+export const CONDITIONAL_UPDATE_GUARD = "conditionalUpdateGuard";
+
+/**
+ * @description Predicate evaluated against the stored record before a conditional update
+ * @summary Callback passed through the update context under {@link CONDITIONAL_UPDATE_GUARD}. It receives the persisted record as it exists at the moment of the update, inside the adapter's atomic or locked section, and must return `true` to allow the write or `false` to reject it with a `ConflictError`.
+ * @typedef {function(Record<string, any>): boolean} ConditionalUpdateGuard
+ * @memberOf module:core
+ */
+export type ConditionalUpdateGuard = (
+  stored: Record<string, any>
+) => boolean;
+
 export enum PersistenceKeys {
   PERSISTENCE = "persistence",
   /** @description Key for index metadata */

@@ -21,6 +21,7 @@ import { Constructor } from "@decaf-ts/decoration";
 import { DefaultContextFlags, PersistenceKeys } from "../persistence/constants";
 import { injectableServiceKey } from "../utils/utils";
 import { Injectables } from "@decaf-ts/injectable-decorators";
+import { services as getServices } from "../persistence/introspection";
 import { UUID } from "../persistence/generators";
 import type { Model } from "@decaf-ts/decorator-validation";
 import type { Observer } from "../interfaces/Observer";
@@ -385,7 +386,7 @@ export abstract class Service<
     args = [...args, ctx];
 
     const { log, ctxArgs } = Service.prototype.logCtx(args, this.boot);
-    const services = Injectables.services();
+    const services = getServices();
     if (!services || !Object.keys(services).length)
       throw new InternalError(`No services registered for shutdown`);
     for (const [key, service] of Object.entries(services)) {
@@ -457,7 +458,7 @@ export abstract class Service<
     args = [...args, ctx];
 
     const { log, ctxArgs } = Service.prototype.logCtx(args, this.shutdown);
-    const services = Injectables.services();
+    const services = getServices();
     if (!services || !Object.keys(services).length)
       throw new InternalError(`No services registered for shutdown`);
     for (const [key, service] of Object.entries(services).reverse()) {

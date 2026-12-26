@@ -10,6 +10,12 @@ import {
 import { column, table } from "../../model/decorators";
 import { prop } from "@decaf-ts/decoration";
 import {
+  suppressCoreAutoInstall,
+  resumeCoreAutoInstall,
+} from "../../internal/auto-install";
+
+suppressCoreAutoInstall();
+import {
   composed,
   readonly,
   serialize,
@@ -70,3 +76,5 @@ export class TaskEventModel extends Model {
     }
   }
 }
+
+resumeCoreAutoInstall();

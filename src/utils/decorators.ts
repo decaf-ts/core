@@ -16,6 +16,7 @@ import { injectableServiceKey, isOperationBlocked } from "./utils";
 import { OperationKeys } from "@decaf-ts/db-decorators";
 import { ModelService } from "../services/ModelService";
 import { DecafRouteDecOptions, HttpVerbs } from "./types";
+import { autoInstallCore } from "../internal/auto-install";
 
 function OperationGuard(op: CrudOperations) {
   return function (target: any, _propertyKey?: any, descriptor?: any) {
@@ -63,6 +64,7 @@ export function service(
   key?: string | ModelConstructor<any>,
   options?: Partial<InjectOptions>
 ) {
+  autoInstallCore();
   return function service(target: any, prop?: any, descriptor?: any) {
     if (!descriptor && !prop) {
       // class

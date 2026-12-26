@@ -7,7 +7,19 @@ import {
   AttributeBuilder,
 } from "@decaf-ts/decorator-validation";
 import { OperationKeys } from "@decaf-ts/db-decorators";
-import { PersistenceKeys } from "../../src";
+import {
+  installCore,
+  PersistenceKeys,
+  uninstallCore,
+} from "../../src";
+
+beforeAll(() => {
+  installCore();
+});
+
+afterAll(() => {
+  uninstallCore();
+});
 
 const MODEL_BUILDER_METHODS = [
   "table",

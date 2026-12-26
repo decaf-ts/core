@@ -9,6 +9,12 @@ import {
   type,
 } from "@decaf-ts/decorator-validation";
 import { pk } from "../../identity/decorators";
+import {
+  suppressCoreAutoInstall,
+  resumeCoreAutoInstall,
+} from "../../internal/auto-install";
+
+suppressCoreAutoInstall();
 import { TaskStatus, TaskType } from "../constants";
 import { TaskErrorModel } from "./TaskErrorModel";
 import { TaskBackoffModel } from "./TaskBackoffModel";
@@ -211,3 +217,5 @@ export class TaskModel<INPUT = any, OUTPUT = any> extends Model {
     super(arg);
   }
 }
+
+resumeCoreAutoInstall();

@@ -5,6 +5,7 @@
  */
 
 import "../overrides";
+import "../extensions";
 
 export * from "./constants";
 export * from "./decorators";

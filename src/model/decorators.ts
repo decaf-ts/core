@@ -54,6 +54,8 @@ import {
 import { AuthorizationError } from "../utils/errors";
 import { ContextOf } from "../persistence/types";
 import { SequenceOptions } from "../interfaces/SequenceOptions";
+import { autoInstallCore } from "../internal/auto-install";
+import { sequenceName, tableName } from "./introspection";
 
 /**
  * @description Specifies the database table name for a model
@@ -64,6 +66,7 @@ import { SequenceOptions } from "../interfaces/SequenceOptions";
  * @category Class Decorators
  */
 export function table<OPTS = string>(opts?: OPTS) {
+  autoInstallCore();
   return Decoration.for(PersistenceKeys.TABLE)
     .define({
       decorator: function table(opts: OPTS) {
@@ -93,6 +96,7 @@ export function table<OPTS = string>(opts?: OPTS) {
  * @category Property Decorators
  */
 export function column<OPTS = string>(columnName?: OPTS) {
+  autoInstallCore();
   return Decoration.for(PersistenceKeys.COLUMN)
     .define({
       decorator: function column(c) {
@@ -163,6 +167,7 @@ export async function uniqueOnCreateUpdate<M extends Model, R extends Repo<M>>(
  * ```
  */
 export function unique() {
+  autoInstallCore();
   const key = PersistenceKeys.UNIQUE;
   return Decoration.for(key)
     .define(
@@ -224,6 +229,7 @@ export async function createdByOnCreateUpdate<
  * ```
  */
 export function createdBy() {
+  autoInstallCore();
   function createdBy() {
     return function createdBy(target: object, prop?: any) {
       return apply(
@@ -257,6 +263,7 @@ export function createdBy() {
  * ```
  */
 export function updatedBy() {
+  autoInstallCore();
   function updatedBy() {
     return function updatedBy(target: object, prop?: any) {
       return apply(
@@ -275,10 +282,12 @@ export function updatedBy() {
 }
 
 export function createdAt() {
+  autoInstallCore();
   return timestamp([OperationKeys.CREATE]);
 }
 
 export function updatedAt() {
+  autoInstallCore();
   return timestamp();
 }
 
@@ -295,7 +304,7 @@ async function persistentVersionOnCreate<M extends Model, R extends Repo<M>>(
   // version for the sequence records themselves causes name recursion like:
   // `owner_<id>_version -> ??sequence_owner_<id>_version_version -> ...`.
   // Sequence versions do not need to be persistent.
-  if (Model.tableName(model) === "??sequence") return;
+  if (tableName(model) === "??sequence") return;
 
   const id = Model.pk(model, true) as any;
   if (typeof id === "undefined" || id === null) {
@@ -305,7 +314,7 @@ async function persistentVersionOnCreate<M extends Model, R extends Repo<M>>(
   }
 
   const options: SequenceOptions = {
-    name: Model.sequenceName(model, String(id), String(key)),
+    name: sequenceName(model, String(id), String(key)),
     type: Number,
     generated: true,
     startWith: 0,
@@ -344,7 +353,7 @@ async function persistentVersionOnUpdate<M extends Model, R extends Repo<M>>(
   oldModel: M
 ): Promise<void> {
   // See persistentVersionOnCreate comment above.
-  if (Model.tableName(model) === "??sequence") return;
+  if (tableName(model) === "??sequence") return;
 
   if (
     context.get("applyUpdateValidation") &&
@@ -364,7 +373,7 @@ async function persistentVersionOnUpdate<M extends Model, R extends Repo<M>>(
   }
 
   const options: SequenceOptions = {
-    name: Model.sequenceName(model, String(id), String(key)),
+    name: sequenceName(model, String(id), String(key)),
     type: Number,
     generated: true,
     startWith: 0,
@@ -392,6 +401,7 @@ async function persistentVersionOnUpdate<M extends Model, R extends Repo<M>>(
 }
 
 export function persistentVersion() {
+  autoInstallCore();
   const key = PersistenceKeys.PERSISTENT_VERSION;
   return function version(target: any, propertyKey?: any) {
     return Decoration.for(key)
@@ -409,6 +419,7 @@ export function persistentVersion() {
 }
 
 export function version(persistent: boolean = false) {
+  autoInstallCore();
   if (!persistent) return dbVersion();
   return persistentVersion();
 }
@@ -462,6 +473,7 @@ export function oneToOne<M extends Model>(
   joinColumnOpts?: JoinColumnOptions,
   fk?: string
 ) {
+  autoInstallCore();
   const key = PersistenceKeys.ONE_TO_ONE;
   function oneToOneDec(
     clazz: Constructor<M> | (() => Constructor<M>),
@@ -534,6 +546,7 @@ export function oneToMany<M extends Model>(
   joinTableOpts?: JoinTableOptions | JoinTableMultipleColumnsOptions,
   fk?: string
 ) {
+  autoInstallCore();
   const key = PersistenceKeys.ONE_TO_MANY;
 
   function oneToManyDec(
@@ -610,6 +623,7 @@ export function manyToOne<M extends Model>(
   fk?: string
 ) {
   // Model.register(clazz as Constructor<M>);
+  autoInstallCore();
   const key = PersistenceKeys.MANY_TO_ONE;
 
   function manyToOneDec(
@@ -710,6 +724,7 @@ export function manyToMany<M extends Model>(
   fk?: string
 ) {
   // Model.register(clazz as Constructor<M>);
+  autoInstallCore();
   const key = PersistenceKeys.MANY_TO_MANY;
 
   function manyToManyDec(
@@ -747,6 +762,7 @@ export function manyToMany<M extends Model>(
 }
 
 export function noValidateOn(...ops: OperationKeys[]) {
+  autoInstallCore();
   return function noValidateOn(target: any, propertyKey?: any) {
     const currentMeta =
       Metadata.get(
@@ -783,6 +799,7 @@ export function noValidateOnCreateUpdate() {
  * @category Property Decorators
  */
 export function relation(relationKey: string, meta: RelationsMetadata) {
+  autoInstallCore();
   function relation(relationKey: string, meta: RelationsMetadata) {
     return function relation(obj: any, attr: any) {
       propMetadata(relationKey, meta)(obj, attr);

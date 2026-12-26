@@ -8,6 +8,7 @@ import {
 import { Migration, MigrationRule } from "./types";
 import { PersistenceKeys } from "../persistence/constants";
 import { MigrationService } from "./MigrationService";
+import { autoInstallCore } from "../internal/auto-install";
 
 export function migration(reference: string): (target: object) => any;
 export function migration(
@@ -52,6 +53,7 @@ export function migration(
   flavour?: string | MigrationRule[],
   rules?: MigrationRule[]
 ): (target: object) => any {
+  autoInstallCore();
   function innerMigration(
     precedence?:
       | Constructor<Migration<any, any>>

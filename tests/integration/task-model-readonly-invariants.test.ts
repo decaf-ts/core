@@ -1,5 +1,5 @@
 import { it } from "@decaf-ts/for-testing";
-import "../../src/index";
+import { installCore, uninstallCore } from "../../src/index";
 import "../../src/overrides/index";
 import { RamAdapter } from "../../src/ram";
 import { Repo, Repository } from "../../src/repository";
@@ -30,6 +30,14 @@ const uniqueAlias = (prefix: string) =>
   `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 describe("TaskModel readonly classification and atomicity invariants", () => {
+  beforeAll(() => {
+    installCore();
+  });
+
+  afterAll(() => {
+    uninstallCore();
+  });
+
   it("rejects updating persisted classification or atomicity and allows other fields", async () => {
     const alias = uniqueAlias("task-readonly-atomic");
     const adapter = new RamAdapter(undefined, alias);

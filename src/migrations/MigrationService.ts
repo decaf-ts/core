@@ -22,6 +22,7 @@ import { TaskModel } from "../tasks/models/TaskModel";
 import { MigrationVersioning } from "./MigrationVersioning";
 import { StandardMigrationVersioning } from "./StandardMigrationVersioning";
 import { TaskStatus } from "../tasks/constants";
+import { migrations as getMigrations } from "../persistence/introspection";
 
 type ResolvedMigration = {
   migration: Migration<any, any>;
@@ -366,7 +367,7 @@ export class MigrationService<
     targetFlavour?: string,
     includeGeneric = true
   ): ResolvedMigration[] {
-    const toBoot = Metadata.migrations();
+    const toBoot = getMigrations();
     const migrations: ResolvedMigration[] = [];
 
     for (const [reference, MigrationClass] of toBoot) {

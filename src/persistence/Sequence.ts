@@ -1,4 +1,5 @@
 import { Model } from "@decaf-ts/decorator-validation";
+import { sequenceName as getSequenceName } from "../model/introspection";
 import {
   SequenceOptions,
   SequenceOptionsType,
@@ -453,7 +454,7 @@ export class Sequence<
    * @return {string} The sequence name for the model's primary key
    */
   static pk<M extends Model>(model: M | Constructor<M>) {
-    return Model.sequenceName(model, "pk");
+    return getSequenceName(model, "pk");
   }
 
   /**
@@ -494,4 +495,3 @@ export class Sequence<
   }
 }
 
-Adapter["_baseSequence"] = Sequence;

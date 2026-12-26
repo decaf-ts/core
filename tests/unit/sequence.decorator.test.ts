@@ -2,6 +2,7 @@ import { it } from "@decaf-ts/for-testing";
 
 import { Model, model } from "@decaf-ts/decorator-validation";
 import { pk, sequence } from "../../src/identity/decorators";
+import { sequenceFor } from "../../src/model/introspection";
 
 describe("sequence decorator", () => {
   it("exposes seq metadata per property and defaults to pk when undefined", () => {
@@ -14,11 +15,11 @@ describe("sequence decorator", () => {
       orderNumber!: number;
     }
 
-    const pkMetadata = Model.sequenceFor(SequenceTest);
+    const pkMetadata = sequenceFor(SequenceTest);
     expect(pkMetadata).toBeDefined();
     expect(pkMetadata.type).toBe(String);
 
-    const sequenceMeta = Model.sequenceFor(SequenceTest, "orderNumber");
+    const sequenceMeta = sequenceFor(SequenceTest, "orderNumber");
     expect(sequenceMeta).toBeDefined();
     expect(sequenceMeta.type).toBe(Number);
     expect(sequenceMeta.generated).toBe(true);
@@ -31,7 +32,7 @@ describe("sequence decorator", () => {
       id!: string;
     }
 
-    expect(() => Model.sequenceFor(MissingSequence, "missing")).toThrow(
+    expect(() => sequenceFor(MissingSequence, "missing")).toThrow(
       /No sequence options defined for property/
     );
   });

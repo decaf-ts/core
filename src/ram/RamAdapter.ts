@@ -20,6 +20,7 @@ import {
 } from "../persistence";
 import { Lock, MultiLock } from "@decaf-ts/transactional-decorators";
 import { hashObj, Model } from "@decaf-ts/decorator-validation";
+import { tableName as getTableName } from "../model/introspection";
 import {
   BaseError,
   ConflictError,
@@ -256,7 +257,7 @@ export class RamAdapter extends Adapter<
     ...args: ContextualArgs<RamContext>
   ): Promise<Record<string, any>> {
     const { log } = this.logCtx(args, this.create);
-    const tableName = Model.tableName(clazz);
+    const tableName = getTableName(clazz);
     log.debug(`creating record in table ${tableName} with id ${id}`);
     await this.lock.acquire(tableName);
     if (!this.client.has(tableName)) this.client.set(tableName, new Map());
@@ -307,7 +308,7 @@ export class RamAdapter extends Adapter<
     ...args: ContextualArgs<RamContext>
   ): Promise<Record<string, any>> {
     const { log } = this.logCtx(args, this.read);
-    const tableName = Model.tableName(clazz);
+    const tableName = getTableName(clazz);
     log.debug(`reading record in table ${tableName} with id ${id}`);
     if (!this.client.has(tableName))
       throw new NotFoundError(`Table ${tableName} not found`);
@@ -371,7 +372,7 @@ export class RamAdapter extends Adapter<
     ...args: ContextualArgs<RamContext>
   ): Promise<Record<string, any>> {
     const { log, ctx } = this.logCtx(args, this.update);
-    const tableName = Model.tableName(clazz);
+    const tableName = getTableName(clazz);
     log.debug(`updating record in table ${tableName} with id ${id}`);
     const guard = (ctx as any)?.getOrUndefined?.(
       CONDITIONAL_UPDATE_GUARD
@@ -434,7 +435,7 @@ export class RamAdapter extends Adapter<
     ...args: ContextualArgs<RamContext>
   ): Promise<Record<string, any>> {
     const { log } = this.logCtx(args, this.delete);
-    const tableName = Model.tableName(clazz);
+    const tableName = getTableName(clazz);
     log.debug(`deleting record from table ${tableName} with id ${id}`);
 
     await this.lock.acquire(tableName);
@@ -463,7 +464,7 @@ export class RamAdapter extends Adapter<
    * @return {Map<string | number, any> | undefined} The table Map or undefined
    */
   protected tableFor<M extends Model>(from: Constructor<M>) {
-    const table = Model.tableName(from);
+    const table = getTableName(from);
     if (!this.client.has(table)) this.client.set(table, new Map());
     return this.client.get(table);
   }
@@ -948,5 +949,3 @@ export class RamAdapter extends Adapter<
   }
 }
 
-Adapter.setCurrent(RamFlavour);
-RamAdapter.decoration();

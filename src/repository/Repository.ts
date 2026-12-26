@@ -50,6 +50,13 @@ import {
   uses,
 } from "@decaf-ts/decoration";
 import { Model } from "@decaf-ts/decorator-validation";
+import {
+  defaultQueryAttributes as getDefaultQueryAttributes,
+  generatedBySequence,
+  sequenceFor as getSequenceFor,
+  sequenceName as getSequenceName,
+  tableName as getTableName,
+} from "../model/introspection";
 import { prepared } from "../query/decorators";
 import { PreparedStatementKeys } from "../query/constants";
 import { Paginator } from "../query/Paginator";
@@ -199,7 +206,7 @@ export class Repository<
    * @return {string} The table name.
    */
   protected get tableName(): string {
-    if (!this._tableName) this._tableName = Model.tableName(this.class);
+    if (!this._tableName) this._tableName = getTableName(this.class);
     return this._tableName;
   }
 
@@ -207,7 +214,7 @@ export class Repository<
    * @description Primary key properties for this repository's model.
    * @summary Gets the sequence options containing primary key information.
    * @return {SequenceOptions} The primary key properties.
-   * @deprecated for Model.sequenceFor(class)
+   * @deprecated for getSequenceFor(class)
    */
   protected override get pkProps(): SequenceOptions {
     return super.pkProps;
@@ -489,7 +496,7 @@ export class Repository<
   ): Promise<M> {
     const { ctx, log, ctxArgs } = this.logCtx(args, this.create);
     log.debug(
-      `Creating new ${this.class.name} in table ${Model.tableName(this.class)}`
+      `Creating new ${this.class.name} in table ${getTableName(this.class)}`
     );
     // eslint-disable-next-line prefer-const
     let { record, id, transient } = this.adapter.prepare(model, ctx);
@@ -511,7 +518,7 @@ export class Repository<
     if (!models.length) return models;
     const { ctx, log, ctxArgs } = this.logCtx(args, this.createAll);
     log.debug(
-      `Creating ${models.length} new ${this.class.name} in table ${Model.tableName(this.class)}`
+      `Creating ${models.length} new ${this.class.name} in table ${getTableName(this.class)}`
     );
 
     const prepared = models.map((m) => this.adapter.prepare(m, ctx));
@@ -556,10 +563,10 @@ export class Repository<
       `handlerSetting: ${ignoreHandlers}, validationSetting: ${ignoreValidate}`
     );
     if (!models.length) return [models, ...ctxArgs];
-    const opts = Model.sequenceFor(models[0]);
+    const opts = getSequenceFor(models[0]);
     let ids: (string | number | bigint | undefined)[] = [];
-    if (Model.generatedBySequence(this.class)) {
-      if (!opts.name) opts.name = Model.sequenceName(models[0], "pk");
+    if (generatedBySequence(this.class)) {
+      if (!opts.name) opts.name = getSequenceName(models[0], "pk");
       ids = await (
         await this.adapter.Sequence(opts, this._overrides)
       ).range(models.length, ...ctxArgs);
@@ -658,7 +665,7 @@ export class Repository<
   ): Promise<M> {
     const { ctx, log, ctxArgs } = this.logCtx(args, this.read);
     log.debug(
-      `reading ${this.class.name} from table ${Model.tableName(this.class)} with pk ${this.pk as string}`
+      `reading ${this.class.name} from table ${getTableName(this.class)} with pk ${this.pk as string}`
     );
 
     const m = await this.adapter.read(this.class, id, ...ctxArgs);
@@ -713,7 +720,7 @@ export class Repository<
   ): Promise<M[]> {
     const { ctx, log, ctxArgs } = this.logCtx(args, this.readAll);
     log.debug(
-      `reading ${keys.length} ${this.class.name} in table ${Model.tableName(this.class)}`
+      `reading ${keys.length} ${this.class.name} in table ${getTableName(this.class)}`
     );
 
     const records = await this.adapter.readAll(this.class, keys, ...ctxArgs);
@@ -737,7 +744,7 @@ export class Repository<
     // eslint-disable-next-line prefer-const
     let { record, id, transient } = this.adapter.prepare(model, ctx);
     log.debug(
-      `updating ${this.class.name} in table ${Model.tableName(this.class)} with id ${id}`
+      `updating ${this.class.name} in table ${getTableName(this.class)} with id ${id}`
     );
     record = await this.adapter.update(this.class, id, record, ...ctxArgs);
     return this.adapter.revert<M>(record, this.class, id, transient, ctx);
@@ -811,7 +818,7 @@ export class Repository<
   ): Promise<M[]> {
     const { ctx, log, ctxArgs } = this.logCtx(args, this.updateAll);
     log.verbose(
-      `Updating ${models.length} new ${this.class.name} in table ${Model.tableName(this.class)}`
+      `Updating ${models.length} new ${this.class.name} in table ${getTableName(this.class)}`
     );
 
     const records = models.map((m) => this.adapter.prepare(m, ctx));
@@ -952,7 +959,7 @@ export class Repository<
   ): Promise<M> {
     const { ctx, log, ctxArgs } = this.logCtx(args, this.delete);
     log.debug(
-      `deleting new ${this.class.name} in table ${Model.tableName(this.class)} with pk ${id}`
+      `deleting new ${this.class.name} in table ${getTableName(this.class)} with pk ${id}`
     );
     const m = await this.adapter.delete(this.class, id, ...ctxArgs);
     return this.adapter.revert<M>(m, this.class, id, undefined, ctx);
@@ -1007,7 +1014,7 @@ export class Repository<
   ): Promise<M[]> {
     const { ctx, log, ctxArgs } = this.logCtx(args, this.create);
     log.debug(
-      `deleting ${keys.length} ${this.class.name} in table ${Model.tableName(this.class)}`
+      `deleting ${keys.length} ${this.class.name} in table ${getTableName(this.class)}`
     );
     const results = await this.adapter.deleteAll(this.class, keys, ...ctxArgs);
     return results.map((r, i) =>
@@ -1174,7 +1181,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.LIST_BY, true)
     ).for(this.listBy);
     log.verbose(
-      `listing ${Model.tableName(this.class)} by ${key as string} ${order}`
+      `listing ${getTableName(this.class)} by ${key as string} ${order}`
     );
     return this.select()
       .orderBy([key, order])
@@ -1200,7 +1207,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.PAGE_BY, true)
     ).for(this.paginateBy);
     log.verbose(
-      `paginating ${Model.tableName(this.class)} with page size ${limit}`
+      `paginating ${getTableName(this.class)} with page size ${limit}`
     );
 
     let paginator: Paginator<M>;
@@ -1253,7 +1260,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.FIND, true)
     ).for(this.find);
     log.verbose(
-      `finding ${Model.tableName(this.class)} by default attributes ${attrs.join(
+      `finding ${getTableName(this.class)} by default attributes ${attrs.join(
         ", "
       )}`
     );
@@ -1286,7 +1293,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.PAGE, true)
     ).for(this.page);
     log.verbose(
-      `paging ${Model.tableName(this.class)} by default attributes ${attrs.join(
+      `paging ${getTableName(this.class)} by default attributes ${attrs.join(
         ", "
       )}`
     );
@@ -1337,7 +1344,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.FIND_ONE_BY, true)
     ).for(this.findOneBy);
     log.verbose(
-      `finding ${Model.tableName(this.class)} with ${key as string} ${value}`
+      `finding ${getTableName(this.class)} with ${key as string} ${value}`
     );
     const result = await this.select()
       .where(this.attr(key).eq(value))
@@ -1357,7 +1364,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.FIND_BY, true)
     ).for(this.findBy);
     log.verbose(
-      `finding ${Model.tableName(this.class)} with ${key as string} ${value}`
+      `finding ${getTableName(this.class)} with ${key as string} ${value}`
     );
     return this.select()
       .where(this.attr(key).eq(value))
@@ -1386,7 +1393,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.FIND_BY_PAGINATE, true)
     ).for(this.findByPaginate);
     log.verbose(
-      `finding and paginating ${Model.tableName(this.class)} with ${key as string} ${value}`
+      `finding and paginating ${getTableName(this.class)} with ${key as string} ${value}`
     );
 
     const condition = this.attr(key).eq(value);
@@ -1442,7 +1449,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.COUNT_OF, true)
     ).for(this.countOf);
     log.verbose(
-      `counting ${Model.tableName(this.class)}${key ? ` by ${key as string}` : ""}`
+      `counting ${getTableName(this.class)}${key ? ` by ${key as string}` : ""}`
     );
     return this.count(key as any).execute(...ctxArgs);
   }
@@ -1464,7 +1471,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.EXISTS_OF, true)
     ).for(this.existsOf);
     log.verbose(
-      `checking existence of ${Model.tableName(this.class)} by ${key as string}`
+      `checking existence of ${getTableName(this.class)} by ${key as string}`
     );
     const result = await this.select()
       .where(this.attr(key).exists())
@@ -1482,7 +1489,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.EXISTS_NOT_OF, true)
     ).for(this.existsNotOf);
     log.verbose(
-      `checking absence of ${Model.tableName(this.class)} by ${key as string}`
+      `checking absence of ${getTableName(this.class)} by ${key as string}`
     );
     const result = await this.select()
       .where(this.attr(key).exists(false))
@@ -1510,7 +1517,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.LIST_BY_EXISTS, true)
     ).for(this.listByExists);
     log.verbose(
-      `listing ${Model.tableName(this.class)} where ${key as string} exists`
+      `listing ${getTableName(this.class)} where ${key as string} exists`
     );
     return this.select()
       .where(this.attr(key).exists())
@@ -1536,7 +1543,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.LIST_BY_NOT_EXISTS, true)
     ).for(this.listByNotExists);
     log.verbose(
-      `listing ${Model.tableName(this.class)} where ${key as string} does not exist`
+      `listing ${getTableName(this.class)} where ${key as string} does not exist`
     );
     return this.select()
       .where(this.attr(key).exists(false))
@@ -1559,7 +1566,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.MAX_OF, true)
     ).for(this.maxOf);
     log.verbose(
-      `finding max of ${key as string} in ${Model.tableName(this.class)}`
+      `finding max of ${key as string} in ${getTableName(this.class)}`
     );
     return this.max(key as any).execute(...ctxArgs);
   }
@@ -1580,7 +1587,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.MIN_OF, true)
     ).for(this.minOf);
     log.verbose(
-      `finding min of ${key as string} in ${Model.tableName(this.class)}`
+      `finding min of ${key as string} in ${getTableName(this.class)}`
     );
     return this.min(key as any).execute(...ctxArgs);
   }
@@ -1601,7 +1608,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.AVG_OF, true)
     ).for(this.avgOf);
     log.verbose(
-      `calculating average of ${key as string} in ${Model.tableName(this.class)}`
+      `calculating average of ${key as string} in ${getTableName(this.class)}`
     );
     return this.avg(key as any).execute(...ctxArgs);
   }
@@ -1622,7 +1629,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.SUM_OF, true)
     ).for(this.sumOf);
     log.verbose(
-      `calculating sum of ${key as string} in ${Model.tableName(this.class)}`
+      `calculating sum of ${key as string} in ${getTableName(this.class)}`
     );
     return this.sum(key as any).execute(...ctxArgs);
   }
@@ -1643,7 +1650,7 @@ export class Repository<
       await this.logCtx(args, PreparedStatementKeys.DISTINCT_OF, true)
     ).for(this.distinctOf);
     log.verbose(
-      `finding distinct values of ${key as string} in ${Model.tableName(this.class)}`
+      `finding distinct values of ${key as string} in ${getTableName(this.class)}`
     );
     return this.distinct(key as any).execute(...ctxArgs);
   }
@@ -1663,7 +1670,7 @@ export class Repository<
     const { log, ctxArgs } = (
       await this.logCtx(args, PreparedStatementKeys.GROUP_OF, true)
     ).for(this.groupOf);
-    log.verbose(`grouping ${Model.tableName(this.class)} by ${key as string}`);
+    log.verbose(`grouping ${getTableName(this.class)} by ${key as string}`);
     return this.select()
       .groupBy(key as any)
       .execute(...ctxArgs) as Promise<Record<string, M[]>>;
@@ -1680,10 +1687,10 @@ export class Repository<
   }
 
   private getDefaultQueryAttributes(): (keyof M)[] {
-    const attrs = Model.defaultQueryAttributes(this.class);
+    const attrs = getDefaultQueryAttributes(this.class);
     if (!attrs || !attrs.length)
       throw new QueryError(
-        `No default query attributes defined for ${Model.tableName(this.class)}`
+        `No default query attributes defined for ${getTableName(this.class)}`
       );
     return attrs as (keyof M)[];
   }
@@ -1701,7 +1708,7 @@ export class Repository<
     }
     if (!condition)
       throw new QueryError(
-        `No default query attributes available for ${Model.tableName(this.class)}`
+        `No default query attributes available for ${getTableName(this.class)}`
       );
     return condition;
   }
@@ -1726,7 +1733,7 @@ export class Repository<
         writable: false,
       });
     const log = this.log.for(this.observe);
-    const tableName = Model.tableName(this.class);
+    const tableName = getTableName(this.class);
 
     if (!this.observerHandler?.count()) {
       this.adapter.observe(
@@ -1816,12 +1823,12 @@ export class Repository<
         ? id.map(
             (i) =>
               sequence.parseValue(
-                Model.sequenceFor(this.class).type,
+                getSequenceFor(this.class).type,
                 i
               ) as string
           )
         : (sequence.parseValue(
-            Model.sequenceFor(this.class).type,
+            getSequenceFor(this.class).type,
             id
           ) as string),
       ...ctxArgs
@@ -1909,7 +1916,7 @@ export class Repository<
 
     if (repo instanceof Repository) return repo as R;
 
-    const registryName = [Model.tableName(model), adapter.alias].join(
+    const registryName = [getTableName(model), adapter.alias].join(
       DefaultSeparator
     );
     const repoCtor: Constructor<R> =
@@ -1932,7 +1939,7 @@ export class Repository<
     model: Constructor<M>,
     alias?: string
   ): Constructor<Repo<M>> | Repo<M> {
-    const name: string = Model.tableName(model);
+    const name: string = getTableName(model);
     let registryName: string = name;
     if (alias) {
       registryName = [name, alias].join(DefaultSeparator);
@@ -1962,7 +1969,7 @@ export class Repository<
     alias?: string,
     force: boolean = false
   ) {
-    let name = Model.tableName(model);
+    let name = getTableName(model);
     if (alias) {
       name = [name, alias].join(DefaultSeparator);
     }
@@ -2005,4 +2012,3 @@ export class Repository<
   }
 }
 
-if (Adapter) Adapter["_baseRepository"] = Repository;

@@ -6,6 +6,7 @@ import {
 } from "@decaf-ts/db-decorators";
 import { AllOperationKeys, EventIds, ObserverFilter } from "./types";
 import { Model, ModelConstructor } from "@decaf-ts/decorator-validation";
+import { tableName as getTableName } from "../model/introspection";
 import {
   ContextualArgs,
   ContextualLoggedClass,
@@ -31,13 +32,13 @@ export function eventTargetMatchesModel(
   target: Constructor | string,
   model: Constructor
 ): boolean {
-  const tableName = Model.tableName(model);
+  const tableName = getTableName(model);
   if (typeof target === "string") {
     if (target === tableName) return true;
     const registered = Model.get(target) as Constructor | undefined;
-    return !!registered && Model.tableName(registered) === tableName;
+    return !!registered && getTableName(registered) === tableName;
   }
-  if (Model.tableName(target) === tableName) return true;
+  if (getTableName(target) === tableName) return true;
   return Metadata.constr(target) === Metadata.constr(model);
 }
 
@@ -95,7 +96,7 @@ export function onlyOnFilter(
     const target =
       typeof table === "string"
         ? table
-        : Model.tableName(table) || `${table}`;
+        : getTableName(table) || `${table}`;
     log.silly(
       `filtering ${event} event for${table ? ` ${target}` : ``} ${id}`
     );

@@ -12,6 +12,7 @@ export * from "./decorators";
 export * from "./errors";
 export * from "./generators";
 export * from "./event-filters";
+export * from "./introspection";
 export * from "./ObserverHandler";
 export * from "./Sequence";
 export * from "./types";

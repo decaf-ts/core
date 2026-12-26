@@ -2,6 +2,7 @@ import { InternalError } from "@decaf-ts/db-decorators";
 import { sf } from "@decaf-ts/decorator-validation";
 import { PersistenceKeys } from "../persistence/constants";
 import { Model } from "@decaf-ts/decorator-validation";
+import { tableName as getTableName } from "../model/introspection";
 import { Constructor, DefaultFlavour, Decoration } from "@decaf-ts/decoration";
 
 /**
@@ -33,7 +34,7 @@ import { Constructor, DefaultFlavour, Decoration } from "@decaf-ts/decoration";
  *       U-->>C: throw InternalError
  *     end
  *   end
- *   U->>S: sf(INJECTABLE, flavour, Model.tableName(model))
+ *   U->>S: sf(INJECTABLE, flavour, getTableName(model))
  *   S-->>C: token string
  * @memberOf module:core
  */
@@ -50,5 +51,5 @@ export function generateInjectableNameForRepository<T extends Model>(
         `Could not retrieve flavour from model ${model instanceof Model ? model.constructor.name : model.name}`
       );
   }
-  return sf(PersistenceKeys.INJECTABLE, flavour, Model.tableName(model));
+  return sf(PersistenceKeys.INJECTABLE, flavour, getTableName(model));
 }

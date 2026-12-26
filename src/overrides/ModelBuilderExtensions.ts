@@ -2,6 +2,7 @@ import {
   AttributeBuilder as AttributeBuilderImpl,
   ModelBuilder as ModelBuilderImpl,
 } from "@decaf-ts/decorator-validation";
+import { defineExtension } from "@decaf-ts/decoration";
 import {
   column,
   createdAt,
@@ -63,10 +64,10 @@ const applyAttributeDecorator = (
  * @description Reference to the decorator-validation `ModelBuilder` prototype
  * @summary Used by this module to install core persistence decorators as
  * chainable `ModelBuilder` methods on every builder instance.
- * @constant builderPrototype
+ * @constant builderFunctions
  * @memberOf module:core
  */
-const builderPrototype = ModelBuilderImpl.prototype as ModelBuilderImpl<any>;
+const builderFunctions: Record<string, (this: any, ...args: any[]) => any> = {};
 
 /**
  * @description Sets the database table name for the model being built
@@ -78,7 +79,7 @@ const builderPrototype = ModelBuilderImpl.prototype as ModelBuilderImpl<any>;
  * @function table
  * @memberOf module:core
  */
-builderPrototype.table = function (tableName: string) {
+builderFunctions.table = function (tableName: string) {
   this.decorateClass(table(tableName));
   return this;
 };
@@ -93,7 +94,7 @@ builderPrototype.table = function (tableName: string) {
  * @function unique
  * @memberOf module:core
  */
-builderPrototype.unique = function (attr: any) {
+builderFunctions.unique = function (attr: any) {
   return applyAttributeDecorator(this, attr, unique());
 };
 
@@ -107,7 +108,7 @@ builderPrototype.unique = function (attr: any) {
  * @function createdBy
  * @memberOf module:core
  */
-builderPrototype.createdBy = function (attr: any) {
+builderFunctions.createdBy = function (attr: any) {
   return applyAttributeDecorator(this, attr, createdBy());
 };
 
@@ -121,7 +122,7 @@ builderPrototype.createdBy = function (attr: any) {
  * @function updatedBy
  * @memberOf module:core
  */
-builderPrototype.updatedBy = function (attr: any) {
+builderFunctions.updatedBy = function (attr: any) {
   return applyAttributeDecorator(this, attr, updatedBy());
 };
 
@@ -135,7 +136,7 @@ builderPrototype.updatedBy = function (attr: any) {
  * @function createdAt
  * @memberOf module:core
  */
-builderPrototype.createdAt = function (attr: any) {
+builderFunctions.createdAt = function (attr: any) {
   return applyAttributeDecorator(this, attr, createdAt());
 };
 
@@ -149,7 +150,7 @@ builderPrototype.createdAt = function (attr: any) {
  * @function updatedAt
  * @memberOf module:core
  */
-builderPrototype.updatedAt = function (attr: any) {
+builderFunctions.updatedAt = function (attr: any) {
   return applyAttributeDecorator(this, attr, updatedAt());
 };
 
@@ -169,7 +170,7 @@ builderPrototype.updatedAt = function (attr: any) {
  * @function oneToOne
  * @memberOf module:core
  */
-builderPrototype.oneToOne = function (
+builderFunctions.oneToOne = function (
   attr: any,
   clazz: any,
   cascade?: any,
@@ -200,7 +201,7 @@ builderPrototype.oneToOne = function (
  * @function oneToMany
  * @memberOf module:core
  */
-builderPrototype.oneToMany = function (
+builderFunctions.oneToMany = function (
   attr: any,
   clazz: any,
   cascade?: any,
@@ -231,7 +232,7 @@ builderPrototype.oneToMany = function (
  * @function manyToOne
  * @memberOf module:core
  */
-builderPrototype.manyToOne = function (
+builderFunctions.manyToOne = function (
   attr: any,
   clazz: any,
   cascade?: any,
@@ -262,7 +263,7 @@ builderPrototype.manyToOne = function (
  * @function manyToMany
  * @memberOf module:core
  */
-builderPrototype.manyToMany = function (
+builderFunctions.manyToMany = function (
   attr: any,
   clazz: any,
   cascade?: any,
@@ -289,7 +290,7 @@ builderPrototype.manyToMany = function (
  * @function noValidateOn
  * @memberOf module:core
  */
-builderPrototype.noValidateOn = function (attr: any, ...ops: any[]) {
+builderFunctions.noValidateOn = function (attr: any, ...ops: any[]) {
   return applyAttributeDecorator(this, attr, noValidateOn(...ops));
 };
 
@@ -304,7 +305,7 @@ builderPrototype.noValidateOn = function (attr: any, ...ops: any[]) {
  * @function noValidateOnCreate
  * @memberOf module:core
  */
-builderPrototype.noValidateOnCreate = function (attr: any) {
+builderFunctions.noValidateOnCreate = function (attr: any) {
   return applyAttributeDecorator(this, attr, noValidateOnCreate());
 };
 
@@ -319,7 +320,7 @@ builderPrototype.noValidateOnCreate = function (attr: any) {
  * @function noValidateOnUpdate
  * @memberOf module:core
  */
-builderPrototype.noValidateOnUpdate = function (attr: any) {
+builderFunctions.noValidateOnUpdate = function (attr: any) {
   return applyAttributeDecorator(this, attr, noValidateOnUpdate());
 };
 
@@ -334,7 +335,7 @@ builderPrototype.noValidateOnUpdate = function (attr: any) {
  * @function noValidateOnCreateUpdate
  * @memberOf module:core
  */
-builderPrototype.noValidateOnCreateUpdate = function (attr: any) {
+builderFunctions.noValidateOnCreateUpdate = function (attr: any) {
   return applyAttributeDecorator(this, attr, noValidateOnCreateUpdate());
 };
 
@@ -342,11 +343,10 @@ builderPrototype.noValidateOnCreateUpdate = function (attr: any) {
  * @description Reference to the decorator-validation `AttributeBuilder` prototype
  * @summary Used by this module to install core persistence decorators as
  * chainable `AttributeBuilder` methods on every attribute builder instance.
- * @constant attributeBuilderPrototype
+ * @constant attributeFunctions
  * @memberOf module:core
  */
-const attributeBuilderPrototype =
-  AttributeBuilderImpl.prototype as AttributeBuilderImpl<any, any, any>;
+const attributeFunctions: Record<string, (this: any, ...args: any[]) => any> = {};
 
 /**
  * @description Assigns a database column name to the current model attribute
@@ -358,7 +358,7 @@ const attributeBuilderPrototype =
  * @function column
  * @memberOf module:core
  */
-attributeBuilderPrototype.column = function (columnName?: string) {
+attributeFunctions.column = function (columnName?: string) {
   this.decorate(column(columnName));
   return this;
 };
@@ -372,7 +372,7 @@ attributeBuilderPrototype.column = function (columnName?: string) {
  * @function unique
  * @memberOf module:core
  */
-attributeBuilderPrototype.unique = function () {
+attributeFunctions.unique = function () {
   this.decorate(unique());
   return this;
 };
@@ -386,7 +386,7 @@ attributeBuilderPrototype.unique = function () {
  * @function createdBy
  * @memberOf module:core
  */
-attributeBuilderPrototype.createdBy = function () {
+attributeFunctions.createdBy = function () {
   this.decorate(createdBy());
   return this;
 };
@@ -400,7 +400,7 @@ attributeBuilderPrototype.createdBy = function () {
  * @function updatedBy
  * @memberOf module:core
  */
-attributeBuilderPrototype.updatedBy = function () {
+attributeFunctions.updatedBy = function () {
   this.decorate(updatedBy());
   return this;
 };
@@ -414,7 +414,7 @@ attributeBuilderPrototype.updatedBy = function () {
  * @function createdAt
  * @memberOf module:core
  */
-attributeBuilderPrototype.createdAt = function () {
+attributeFunctions.createdAt = function () {
   this.decorate(createdAt());
   return this;
 };
@@ -428,7 +428,7 @@ attributeBuilderPrototype.createdAt = function () {
  * @function updatedAt
  * @memberOf module:core
  */
-attributeBuilderPrototype.updatedAt = function () {
+attributeFunctions.updatedAt = function () {
   this.decorate(updatedAt());
   return this;
 };
@@ -444,7 +444,7 @@ attributeBuilderPrototype.updatedAt = function () {
  * @function noValidateOn
  * @memberOf module:core
  */
-attributeBuilderPrototype.noValidateOn = function (...ops: any[]) {
+attributeFunctions.noValidateOn = function (...ops: any[]) {
   this.decorate(noValidateOn(...ops));
   return this;
 };
@@ -458,7 +458,7 @@ attributeBuilderPrototype.noValidateOn = function (...ops: any[]) {
  * @function noValidateOnCreate
  * @memberOf module:core
  */
-attributeBuilderPrototype.noValidateOnCreate = function () {
+attributeFunctions.noValidateOnCreate = function () {
   this.decorate(noValidateOnCreate());
   return this;
 };
@@ -472,7 +472,7 @@ attributeBuilderPrototype.noValidateOnCreate = function () {
  * @function noValidateOnUpdate
  * @memberOf module:core
  */
-attributeBuilderPrototype.noValidateOnUpdate = function () {
+attributeFunctions.noValidateOnUpdate = function () {
   this.decorate(noValidateOnUpdate());
   return this;
 };
@@ -486,7 +486,38 @@ attributeBuilderPrototype.noValidateOnUpdate = function () {
  * @function noValidateOnCreateUpdate
  * @memberOf module:core
  */
-attributeBuilderPrototype.noValidateOnCreateUpdate = function () {
+attributeFunctions.noValidateOnCreateUpdate = function () {
   this.decorate(noValidateOnCreateUpdate());
   return this;
 };
+
+/**
+ * @description Installs the core ModelBuilder and AttributeBuilder convenience methods
+ * @summary Applies every builder helper defined in this module through the decoration extension registry so they can be disposed and restored cleanly by the core explicit installer.
+ * @param {string} owner - Extension owner identifier recorded on each installed builder method.
+ * @returns {Array<function>} Disposer functions in installation order.
+ * @function installCoreModelBuilderExtensions
+ * @memberOf module:core
+ */
+export function installCoreModelBuilderExtensions(
+  owner = "@decaf-ts/core"
+): Array<() => void> {
+  const disposers: Array<() => void> = [];
+  for (const [key, fn] of Object.entries(builderFunctions)) {
+    disposers.push(
+      defineExtension(ModelBuilderImpl, "prototype", key, fn, {
+        owner,
+        onConflict: "override",
+      })
+    );
+  }
+  for (const [key, fn] of Object.entries(attributeFunctions)) {
+    disposers.push(
+      defineExtension(AttributeBuilderImpl, "prototype", key, fn, {
+        owner,
+        onConflict: "override",
+      })
+    );
+  }
+  return disposers;
+}

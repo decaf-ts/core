@@ -5,6 +5,8 @@ import { Repository } from "./Repository";
 import { PersistenceKeys } from "../persistence/constants";
 import { Adapter } from "../persistence/Adapter";
 import { Metadata, metadata, Constructor } from "@decaf-ts/decoration";
+import { autoInstallCore } from "../internal/auto-install";
+import { tableName as getTableName } from "../model/introspection";
 
 /**
  * @description Repository decorator for model classes.
@@ -37,6 +39,7 @@ export function repository<T extends Model>(
   model: Constructor<T>,
   flavour?: string
 ): any {
+  autoInstallCore();
   return ((original: any, propertyKey?: any) => {
     if (propertyKey) {
       return inject(Metadata.constr(model))(original, propertyKey);
@@ -44,7 +47,7 @@ export function repository<T extends Model>(
 
     Metadata.set(
       DBKeys.REPOSITORY,
-      Metadata.key(flavour || Adapter.currentFlavour, Model.tableName(model)),
+      Metadata.key(flavour || Adapter.currentFlavour, getTableName(model)),
       original
     );
 

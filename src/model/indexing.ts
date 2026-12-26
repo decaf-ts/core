@@ -3,6 +3,7 @@ import { OrderDirection } from "../repository/constants";
 import { INDEX_SELF, PersistenceKeys } from "../persistence/constants";
 import { Decoration, propMetadata } from "@decaf-ts/decoration";
 import { Metadata } from "@decaf-ts/decoration";
+import { autoInstallCore } from "../internal/auto-install";
 
 /**
  * @description Creates an index on a model property for improved query performance
@@ -45,6 +46,7 @@ export function index(
   compositions?: readonly string[] | string,
   name?: string
 ) {
+  autoInstallCore();
   function index(
     directions?: OrderDirection[] | string[] | string,
     compositions?: string[] | string,

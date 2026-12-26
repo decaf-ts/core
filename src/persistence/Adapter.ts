@@ -15,6 +15,14 @@ import {
 import { SequenceOptions } from "../interfaces/SequenceOptions";
 import { RawPagedExecutor } from "../interfaces/RawExecutor";
 import {
+  columnName as getColumnName,
+  tableName as getTableName,
+} from "../model/introspection";
+import {
+  migrationsFor,
+  validationExceptions,
+} from "./introspection";
+import {
   DefaultAdapterFlags,
   PersistenceKeys,
   TransactionOperationKeys,
@@ -551,7 +559,7 @@ export abstract class Adapter<
         : undefined
       : model;
     const correlationPrefix = targetModel
-      ? `${Model.tableName(targetModel)}`
+      ? `${getTableName(targetModel)}`
       : "";
     flags.correlationId =
       flags.correlationId ||
@@ -581,7 +589,7 @@ export abstract class Adapter<
       timestamp: new Date(),
       operation: operation,
       ignoredValidationProperties: model
-        ? Metadata.validationExceptions(
+        ? validationExceptions(
             Array.isArray(model) && model[0]
               ? (model[0] as Constructor)
               : (model as Constructor),
@@ -620,7 +628,7 @@ export abstract class Adapter<
   ): Promise<CONTEXT> {
     const log = this.log.for(this.context);
     log.silly(
-      `creating new context for ${operation} operation on ${model ? (Array.isArray(model) ? model.map((m) => Model.tableName(m)) : Model.tableName(model)) : "no"} table ${overrides && Object.keys(overrides) ? Object.keys(overrides).length : "no"} with flag overrides`
+      `creating new context for ${operation} operation on ${model ? (Array.isArray(model) ? model.map((m) => getTableName(m)) : getTableName(model)) : "no"} table ${overrides && Object.keys(overrides) ? Object.keys(overrides).length : "no"} with flag overrides`
     );
     let ctx = args.pop();
     if (typeof ctx !== "undefined" && !(ctx instanceof Context)) {
@@ -719,7 +727,7 @@ export abstract class Adapter<
     const result = Object.entries(split.model).reduce(
       (accum: Record<string, any>, [key, val]) => {
         if (typeof val === "undefined") return accum;
-        const mappedProp: string = Model.columnName(
+        const mappedProp: string = getColumnName(
           model.constructor as Constructor<M>,
           key as keyof M
         );
@@ -779,7 +787,7 @@ export abstract class Adapter<
     const result = Object.keys(m)
       .filter((k) => k !== pk)
       .reduce((accum: M, key) => {
-        const value = obj[Model.columnName(clazz, key as keyof M)];
+        const value = obj[getColumnName(clazz, key as keyof M)];
         // A cleared property is stored as NULL (writes clear with an explicit
         // `null`); models read back expose it as `undefined`, like a property
         // that was never set. Only top-level properties: nulls inside nested
@@ -856,7 +864,7 @@ export abstract class Adapter<
       throw new ValidationError("Ids and models cannot be null or undefined");
     if (id.length !== model.length)
       throw new ValidationError("Ids and models must have the same length");
-    const tableLabel = Model.tableName(clazz);
+    const tableLabel = getTableName(clazz);
     log.debug(`Creating ${id.length} entries ${tableLabel} table`);
     const breakOnSingleFailure = ctx.get("breakOnSingleFailureInBulk") ?? true;
     const continueOnError = !breakOnSingleFailure;
@@ -909,7 +917,7 @@ export abstract class Adapter<
     ...args: ContextualArgs<CONTEXT>
   ): Promise<Record<string, any>[]> {
     const { log, ctx } = this.logCtx(args, this.readAll);
-    const tableName = Model.tableName(clazz);
+    const tableName = getTableName(clazz);
     log.debug(`Reading ${id.length} entries ${tableName} table`);
     const breakOnSingleFailure = ctx.get("breakOnSingleFailureInBulk") ?? true;
     const continueOnError = !breakOnSingleFailure;
@@ -978,7 +986,7 @@ export abstract class Adapter<
     const { log, ctx } = this.logCtx(args, this.updateAll);
     if (id.length !== model.length)
       throw new InternalError("Ids and models must have the same length");
-    const tableLabel = Model.tableName(clazz);
+    const tableLabel = getTableName(clazz);
     log.debug(`Updating ${id.length} entries ${tableLabel} table`);
     const breakOnSingleFailure = ctx.get("breakOnSingleFailureInBulk") ?? true;
     const continueOnError = !breakOnSingleFailure;
@@ -1369,7 +1377,7 @@ export abstract class Adapter<
   }
 
   migrations() {
-    return Metadata.migrationsFor(this);
+    return migrationsFor(this);
   }
 
   protected async getQueryRunner(): Promise<CONN> {

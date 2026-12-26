@@ -1,4 +1,3 @@
-import "../overrides";
 import { Model, required } from "@decaf-ts/decorator-validation";
 import {
   DefaultSequenceOptions,
@@ -26,28 +25,17 @@ import {
 import { Repository } from "../repository/Repository";
 import { ContextOf } from "../persistence/types";
 import { index } from "../model/indexing";
+import { autoInstallCore } from "../internal/auto-install";
+import { sequenceName, tableName } from "../model/introspection";
 const defaultPkPriority = 60; // Default priority for primary key to run latter than other properties
-
-type SequenceNameFn = (model: any, ...args: string[]) => string;
 
 export type SequenceDecoratorParams = {
   /** when true, handler also runs on update (generates the next value) */
   update?: boolean;
 };
 
-function isSequenceNameFn(fn: unknown): fn is SequenceNameFn {
-  return typeof fn === "function";
-}
-
 function resolveSequenceName(model: any, suffix: string) {
-  if (isSequenceNameFn(Model.sequenceName)) {
-    return Model.sequenceName(model, suffix);
-  }
-  const tableName = isSequenceNameFn(Model.tableName)
-    ? Model.tableName(model)
-    : (model?.name ?? "");
-  const anchor = suffix || "pk";
-  return [tableName, anchor].filter(Boolean).join("_");
+  return sequenceName(model, suffix);
 }
 
 function ensureSequenceOptions(
@@ -161,7 +149,7 @@ export async function pkOnCreate<
     Reflect.set(target, propertyKey, value);
   };
 
-  if (!data.name) data.name = Model.sequenceName(model, "pk");
+  if (!data.name) data.name = sequenceName(model, "pk");
   let sequence: Sequence;
   try {
     sequence = await this.adapter.Sequence(data, this._overrides);
@@ -196,7 +184,7 @@ export async function sequenceOnCreateUpdate<
         `Cannot generate sequence without an id for ${model.constructor.name}`
       );
     }
-    data.name = Model.sequenceName(model, String(id), String(key));
+    data.name = sequenceName(model, String(id), String(key));
   }
 
   let sequence: Sequence;
@@ -233,6 +221,7 @@ export async function sequenceOnCreateUpdate<
 }
 
 export function pkDec(options: SequenceOptions, groupsort?: GroupSort) {
+  autoInstallCore();
   return function pkDec(obj: any, attr: any) {
     prop()(obj, attr);
     ensureSequenceOptions(obj, attr, options);
@@ -257,6 +246,7 @@ export function sequenceDec(
   params: SequenceDecoratorParams = {},
   groupsort?: GroupSort
 ) {
+  autoInstallCore();
   return function sequenceDec(obj: any, attr: any) {
     prop()(obj, attr);
     ensureSequenceOptions(obj, attr, options);

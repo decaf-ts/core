@@ -1,10 +1,18 @@
 import { it } from "@decaf-ts/for-testing";
-import "../../src/index";
+import { installCore, uninstallCore } from "../../src/index";
 import { RamAdapter } from "../../src/ram";
 import { TaskEngine } from "../../src/tasks/TaskEngine";
 import { TaskEngineConfig } from "../../src/tasks/types";
 
 describe("TaskEngine auto shutdown", () => {
+  beforeAll(() => {
+    installCore();
+  });
+
+  afterAll(() => {
+    uninstallCore();
+  });
+
   it("backs off idle polling and shuts down once the limit is reached", async () => {
     const adapter = new RamAdapter();
     const config: TaskEngineConfig<RamAdapter> = {

@@ -6,6 +6,12 @@ import { TaskModel } from "./models/TaskModel";
 import { task } from "./decorators";
 import { Condition } from "../query/Condition";
 import { TaskStatus } from "./constants";
+import {
+  suppressCoreAutoInstall,
+  resumeCoreAutoInstall,
+} from "../internal/auto-install";
+
+suppressCoreAutoInstall();
 
 export type CleanUpTaskInput =
   | {
@@ -82,3 +88,5 @@ export class CleanUpTask extends TaskHandler<CleanUpTaskInput, TaskModel[]> {
     }
   }
 }
+
+resumeCoreAutoInstall();

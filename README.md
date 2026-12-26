@@ -149,6 +149,48 @@ Composite-step concurrency is opt-in at the step level. `allowConcurrent` exists
 
 This guide provides detailed, real-life examples of how to use the main features of the `@decaf-ts/core` library.
 
+## Runtime installation and introspection
+
+Importing `@decaf-ts/core` no longer installs `Model`/`Metadata`/`Injectables`
+statics, adapter hooks, or `ModelBuilder`/`AttributeBuilder` helpers as a side
+effect, and no longer registers the package version. Use the idempotent facade
+at bootstrap (or rely on decorator-triggered installation):
+
+```typescript
+import {
+  installCore,
+  uninstallCore,
+  autoInstallCore,
+  tableName,
+  columnName,
+  metadataRelations,
+  relations,
+  sequenceFor,
+  indexes,
+  tasks,
+  migrations,
+  services,
+  repositories,
+  taskHandlerFor,
+  migrationsFor,
+  validationExceptions,
+} from "@decaf-ts/core";
+
+installCore(); // installs core statics/helpers, adapter base hooks, registry, version
+autoInstallCore(); // idempotent; called by model/identity decorators and indexing
+const table = tableName(Product);
+
+uninstallCore();
+```
+
+`autoInstallCore()` is called automatically by core's model/identity decorator
+factories and indexing helpers, so decorated models keep working. Call
+`installCore()` once when you use `ModelBuilder`/`AttributeBuilder`
+persistence helpers, `Adapter._base*` hooks, or metadata statics before any
+decorator runs. `@decaf-ts/core/ram` and `@decaf-ts/core/fs` still set the
+current adapter flavour/decoration on load and remain listed in
+`package.json#sideEffects`; the core root entrypoint is side-effect free.
+
 ## Repository and Adapter Interaction
 
 The `Repository` and `Adapter` are the core of the persistence layer. The `Repository` provides a high-level API for your application to interact with, while the `Adapter` handles the specific implementation details of your chosen database.
@@ -1006,7 +1048,7 @@ Flavour overrides are applied when the model is decorated. Import the adapter mo
 
 ### How do runtime `ModelBuilder` / `AttributeBuilder` persistence extensions work?
 
-Importing `@decaf-ts/core` installs the runtime overrides from `core/src/overrides/ModelBuilderExtensions.ts` as a side effect (`./lib/esm/overrides/ModelBuilderExtensions.js` / `./lib/cjs/overrides/ModelBuilderExtensions.cjs`). `ModelBuilder.builder()` therefore exposes chainable persistence helpers that apply the matching core decorators, and `AttributeBuilder` exposes the column/validation helpers:
+The `ModelBuilder`/`AttributeBuilder` runtime helpers from `core/src/overrides/ModelBuilderExtensions.ts` are installed by `installCore()` (or by `autoInstallCore()` when core model/identity decorators or indexing helpers run); they are no longer a side effect of importing `@decaf-ts/core`. With the facade installed, `ModelBuilder.builder()` exposes chainable persistence helpers that apply the matching core decorators, and `AttributeBuilder` exposes the column/validation helpers:
 
 ```typescript
 import { ModelBuilder, OperationKeys } from "@decaf-ts/core";
@@ -1040,7 +1082,7 @@ builder
   .noValidateOnCreateUpdate();
 ```
 
-Supported `ModelBuilder` prototype methods are `table`, `unique`, `createdBy`, `updatedBy`, `createdAt`, `updatedAt`, `oneToOne`, `oneToMany`, `manyToOne`, `manyToMany`, and `noValidateOn` / `noValidateOnCreate` / `noValidateOnUpdate` / `noValidateOnCreateUpdate`. `AttributeBuilder` adds `column(columnName?)`, `unique`, `createdBy`, `updatedBy`, `createdAt`, `updatedAt`, and the `noValidateOn*` methods. Each method returns the builder for chaining; importing only individual core files without the package entry point will not install these methods, so import from `@decaf-ts/core` (or the specific override module).
+Supported `ModelBuilder` prototype methods are `table`, `unique`, `createdBy`, `updatedBy`, `createdAt`, `updatedAt`, `oneToOne`, `oneToMany`, `manyToOne`, `manyToMany`, and `noValidateOn` / `noValidateOnCreate` / `noValidateOnUpdate` / `noValidateOnCreateUpdate`. `AttributeBuilder` adds `column(columnName?)`, `unique`, `createdBy`, `updatedBy`, `createdAt`, `updatedAt`, and the `noValidateOn*` methods. Each method returns the builder for chaining. Importing from `@decaf-ts/core` does not by itself install these helpers; call `installCore()` once at bootstrap (or trigger `autoInstallCore()` by applying a core decorator) before using them. The override module only contributes type declarations; the extension pack owns the runtime installation.
 
 
 ### Related

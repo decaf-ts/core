@@ -1,4 +1,5 @@
 import { Model } from "@decaf-ts/decorator-validation";
+import { defaultQueryAttributes as getDefaultQueryAttributes } from "../model/introspection";
 import {
   enforceDBDecorators,
   OperationKeys,
@@ -785,7 +786,7 @@ export abstract class Statement<
     if (!this.whereCondition) return undefined;
     const found = this.extractDefaultStartsWithAttributes(this.whereCondition);
     if (!found) return undefined;
-    const defaultAttrs = Model.defaultQueryAttributes(this.fromSelector);
+    const defaultAttrs = getDefaultQueryAttributes(this.fromSelector);
     if (!defaultAttrs || !defaultAttrs.length) return undefined;
     const normalizedDefault = Array.from(new Set(defaultAttrs.map(String)));
     const normalizedFound = Array.from(new Set(found.attributes.map(String)));

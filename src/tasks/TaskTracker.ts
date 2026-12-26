@@ -1,6 +1,7 @@
 import { Observer } from "../interfaces/Observer";
 import { TaskEventModel } from "./models/TaskEventModel";
-import { Model, ModelConstructor } from "@decaf-ts/decorator-validation";
+import { ModelConstructor } from "@decaf-ts/decorator-validation";
+import { tableName as getTableName } from "../model/introspection";
 import { Logger } from "@decaf-ts/logging";
 import { TaskEventType, TaskStatus } from "./constants";
 import {
@@ -49,7 +50,7 @@ export class TaskTracker<O = any>
         return (
           (id as string).startsWith(this.task.id) &&
           (table === TaskEventModel ||
-            table === Model.tableName(TaskEventModel))
+            table === getTableName(TaskEventModel))
         );
       }
     );

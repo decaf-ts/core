@@ -1,5 +1,5 @@
 import { it } from "@decaf-ts/for-testing";
-import "../../src/index";
+import { installCore, uninstallCore } from "../../src/index";
 import { RamAdapter } from "../../src/ram";
 import { TaskEngine } from "../../src/tasks/TaskEngine";
 import { TaskEngineConfig } from "../../src/tasks/types";
@@ -13,6 +13,14 @@ const within = <T>(promise: Promise<T>, ms = 500): Promise<T> =>
   ]);
 
 describe("TaskEngine start/stop", () => {
+  beforeAll(() => {
+    installCore();
+  });
+
+  afterAll(() => {
+    uninstallCore();
+  });
+
   const config = (): TaskEngineConfig<RamAdapter> => ({
     adapter: new RamAdapter(),
     workerId: "start-stop-worker",

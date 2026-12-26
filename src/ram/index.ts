@@ -4,10 +4,12 @@
  * @module core/ram
  */
 
-import "../overrides";
+import { Adapter } from "../persistence/Adapter";
+import { RamFlavour } from "./constants";
 import { RamAdapter } from "./RamAdapter";
 
-// Invoked there to ensure decoration override
+// Adapter entrypoint side effects: register the RAM flavour decoration and make it the current default.
+Adapter.setCurrent(RamFlavour);
 RamAdapter.decoration();
 
 export * from "./constants";

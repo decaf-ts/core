@@ -5,8 +5,15 @@ import { TaskHandler } from "../tasks/TaskHandler";
 import { TaskContext } from "../tasks/TaskContext";
 import { InternalError } from "@decaf-ts/db-decorators";
 import { Metadata } from "@decaf-ts/decoration";
+import { migrations as getMigrations } from "../persistence/introspection";
 import { Migration } from "./types";
 import { MigrationError } from "../persistence/errors";
+import {
+  suppressCoreAutoInstall,
+  resumeCoreAutoInstall,
+} from "../internal/auto-install";
+
+suppressCoreAutoInstall();
 
 export interface MigrationStepInput {
   reference: string;
@@ -17,7 +24,7 @@ export interface MigrationStepInput {
 export class MigrationTask extends TaskHandler<MigrationStepInput, void> {
   async run(input: MigrationStepInput, ctx: TaskContext): Promise<void> {
     ctx.logger.info(`Executing migration ${input.reference}`);
-    const manifest = Metadata.migrations().find(([, MigrationClass]) => {
+    const manifest = getMigrations().find(([, MigrationClass]) => {
       const classRef = (MigrationClass as any)?.name;
       const metaRef = Metadata.get(
         MigrationClass as any,
@@ -83,3 +90,5 @@ export class MigrationTask extends TaskHandler<MigrationStepInput, void> {
     ctx.logger.info(`migration ${input.reference} completed`);
   }
 }
+
+resumeCoreAutoInstall();

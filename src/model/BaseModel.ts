@@ -1,5 +1,11 @@
 import { ModelArg, Model } from "@decaf-ts/decorator-validation";
 import { createdAt, updatedAt } from "./decorators";
+import {
+  suppressCoreAutoInstall,
+  resumeCoreAutoInstall,
+} from "../internal/auto-install";
+
+suppressCoreAutoInstall();
 
 /**
  * @description Base model class for all domain models
@@ -43,3 +49,5 @@ export abstract class BaseModel extends Model {
     super(arg);
   }
 }
+
+resumeCoreAutoInstall();

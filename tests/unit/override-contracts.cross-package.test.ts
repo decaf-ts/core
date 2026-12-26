@@ -43,6 +43,16 @@ const PACKAGE_ENTRIES: Record<string, string[]> = {
   "ui-decorators": ["ui-decorators/lib/esm/index.js"],
 };
 
+const PACKAGE_INSTALLERS: Record<string, string[]> = {
+  core: ["installCore"],
+  "db-decorators": ["installDbDecorators"],
+  "for-fabric": ["installFabricShared"],
+  "for-http": ["installForHttp"],
+  "for-nest": ["installForNest"],
+  "for-express": ["installForExpress"],
+  "ui-decorators": ["installUiDecorators"],
+};
+
 const TARGETS = new Set([
   "Model",
   "ModelBuilder",
@@ -255,6 +265,7 @@ function runOrder(order: string[]): HarnessResult {
   const payload = JSON.stringify({
     order,
     entriesByPackage: PACKAGE_ENTRIES,
+    installersByPackage: PACKAGE_INSTALLERS,
     declarations: DECLARATIONS,
   });
   const output = execFileSync(process.execPath, [HARNESS_PATH], {

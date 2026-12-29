@@ -11,6 +11,9 @@ import { Metadata, prop } from "@decaf-ts/decoration";
 import {
   InternalError,
   persistentVersion,
+  task,
+  TaskContext,
+  TaskHandler,
   version,
 } from "../../src";
 import {
@@ -130,10 +133,33 @@ class BasePlainModel extends Model {
   }
 }
 
+@task("override-contract-matrix-task-handler")
+class OverrideContractMatrixTaskHandler extends TaskHandler<void, string> {
+  async run(_input: void, ctx: TaskContext): Promise<string> {
+    void _input;
+    void ctx;
+    return "ok";
+  }
+}
+
 describe("override contract matrix (core then db-decorators)", () => {
-  it("has Metadata.taskHandlerFor and no Metadata.taskFor", () => {
+  it("exposes Metadata.taskHandlerFor and the restored Metadata.taskFor alias", () => {
     expect(typeof (Metadata as any).taskHandlerFor).toBe("function");
-    expect((Metadata as any).taskFor).toBeUndefined();
+    expect(typeof (Metadata as any).taskFor).toBe("function");
+    expect(
+      (Metadata as any).taskFor("override-contract-matrix-task-handler")
+    ).toBe(OverrideContractMatrixTaskHandler);
+    expect(
+      (Metadata as any).taskFor("override-contract-matrix-task-handler")
+    ).toBe(
+      (Metadata as any).taskHandlerFor(
+        "override-contract-matrix-task-handler"
+      )
+    );
+    expect(
+      (Metadata as any).taskFor("unregistered-override-contract-task")
+    ).toBeUndefined();
+    expect((Metadata as any).taskFor("toString")).toBeUndefined();
   });
 
   it("resolves db-decorators @version(), core @version(true) and @persistentVersion()", () => {

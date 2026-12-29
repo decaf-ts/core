@@ -38,7 +38,7 @@ Decaf Core provides the foundational building blocks for the Decaf TypeScript ec
 
 Documentation [here](https://decaf-ts.github.io/core/), Test results [here](https://decaf-ts.github.io/core/workdocs/reports/html/test-report.html) and Coverage [here](https://decaf-ts.github.io/core/workdocs/reports/coverage/lcov-report/index.html)
 
-Minimal size: 497.2 KB kb gzipped
+Minimal size: 498.9 KB kb gzipped
 
 
 # Core Package — Detailed Description
@@ -615,8 +615,8 @@ class MyTaskHandler extends TaskHandler<{ value: number }, number> {
 
 `@task("classification")` registers the handler constructor in the task-handler
 metadata registry. Resolve it with `Metadata.taskHandlerFor("classification")`.
-The former `Metadata.taskFor(...)` alias has been removed; replace any call to
-`Metadata.taskFor(type)` with `Metadata.taskHandlerFor(type)`.
+`Metadata.taskFor(type)` is retained as a master-compatible alias of
+`Metadata.taskHandlerFor(type)`.
 
 ### Using the Task Engine
 

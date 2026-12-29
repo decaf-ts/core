@@ -1,5 +1,7 @@
 import { Constructor } from "@decaf-ts/decoration";
+import { OperationKeys } from "@decaf-ts/db-decorators";
 import "@decaf-ts/decorator-validation";
+import { ModelErrorDefinition } from "@decaf-ts/decorator-validation";
 import { SequenceOptions } from "../interfaces/SequenceOptions";
 import type { ExtendedRelationsMetadata } from "../model/types";
 import { IndexMetadata } from "../repository/types";
@@ -54,6 +56,30 @@ declare module "@decaf-ts/decorator-validation" {
       m: Constructor<M> | M,
       prop: keyof M
     ): boolean;
+
+    /**
+     * @description Gets the `createdBy` property key for a model.
+     * @summary Reads the `@createdBy()` metadata for a model and returns the
+     * property that stores the creating identity. This is a retained
+     * `Model`-level alias of `Metadata.createdBy`.
+     * @template M The model type that extends Model.
+     * @param {Constructor<M> | M} m - The model instance or constructor.
+     * @returns {string} The `createdBy` property key.
+     * @throws {InternalError} If the model has no `@createdBy()` metadata.
+     */
+    function createdBy<M extends Model>(m: Constructor<M> | M): keyof M;
+
+    /**
+     * @description Gets the `updatedBy` property key for a model.
+     * @summary Reads the `@updatedBy()` metadata for a model and returns the
+     * property that stores the updating identity. This is a retained
+     * `Model`-level alias of `Metadata.updatedBy`.
+     * @template M The model type that extends Model.
+     * @param {Constructor<M> | M} m - The model instance or constructor.
+     * @returns {string} The `updatedBy` property key.
+     * @throws {InternalError} If the model has no `@updatedBy()` metadata.
+     */
+    function updatedBy<M extends Model>(m: Constructor<M> | M): keyof M;
 
     function defaultQueryAttributes<M extends Model>(
       m: Constructor<M> | M,
@@ -122,6 +148,39 @@ declare module "@decaf-ts/decorator-validation" {
       model: Constructor<M> | M,
       prop: keyof M
     ): string;
+    /**
+     * @description Gets the properties excluded from validation for an operation.
+     * @summary Resolves the model constructor from an instance or constructor and
+     * delegates to `Metadata.validationExceptions`, collecting the
+     * `@noValidateOn*()` property names for `op` and, for create/update
+     * operations, nested relation paths. The returned array is deduplicated.
+     * @template M The model type that extends Model.
+     * @param {Constructor<M> | M} m - The model instance or constructor.
+     * @param {OperationKeys.CREATE | OperationKeys.UPDATE | string} op - The persistence operation being validated.
+     * @returns {string[]} Property names excluded from validation for `op`.
+     */
+    function nonValidatableFor<M extends Model<boolean>>(
+      m: Constructor<M> | M,
+      op: OperationKeys.CREATE | OperationKeys.UPDATE | string
+    ): string[];
+
+    /**
+     * @description Validates a model instance for a persistence operation.
+     * @summary Runs the model's validation (`Model.hasErrors`) while ignoring
+     * the properties excluded by `Model.nonValidatableFor` for `op`. Async models
+     * (when `isAsync()` returns `true`) return a `Promise`; a constructor input
+     * returns `undefined` without validating.
+     * @template M The model type that extends Model.
+     * @param {Constructor<M> | M} m - The model instance or constructor.
+     * @param {OperationKeys.CREATE | OperationKeys} op - The persistence operation being validated.
+     * @returns {ModelErrorDefinition | undefined | Promise<ModelErrorDefinition | undefined>} The validation errors, a promise resolving to them for async models, or `undefined` for a constructor input.
+     */
+    function validateOn<M extends Model<boolean>>(
+      m: Constructor<M> | M,
+      op: OperationKeys.CREATE | OperationKeys
+    ): M extends Model<true>
+      ? Promise<ModelErrorDefinition | undefined>
+      : ModelErrorDefinition | undefined;
     function generatedBySequence<M extends Model>(
       model: M | Constructor<M>,
       prop?: keyof M

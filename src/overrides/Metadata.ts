@@ -30,6 +30,21 @@ declare module "@decaf-ts/decoration" {
       type: string
     ): Constructor<TaskHandler<any, any>> | undefined;
 
+    /**
+     * @description Resolves a registered task handler constructor by task type.
+     * @summary Retained master-compatible alias of `Metadata.taskHandlerFor`.
+     * Looks up the handler registered for the given task type key in the
+     * task-handler metadata registry populated by `@task(...)` using the same
+     * own-property lookup as `Metadata.taskHandlerFor`.
+     * @param {string} type - The task type key provided to `@task(...)`.
+     * @returns {Constructor<TaskHandler<any, any>> | undefined} The registered task handler constructor, or `undefined` when `type` is not an own property of the task-handler metadata registry.
+     * @function taskFor
+     * @memberOf module:core
+     */
+    function taskFor(
+      type: string
+    ): Constructor<TaskHandler<any, any>> | undefined;
+
     function validationExceptions<M extends Model>(
       model: Constructor<M>,
       op: OperationKeys
@@ -38,8 +53,8 @@ declare module "@decaf-ts/decoration" {
     /**
      * @description Resolves the `createdBy` property of a model.
      * @summary Reads the `@createdBy()` metadata for a model and returns the
-     * property that stores the creating identity. This moved from the `Model`
-     * augmentation to the `Metadata` augmentation.
+     * property that stores the creating identity. The `Metadata` augmentation is
+     * canonical; `Model.createdBy` is a retained alias.
      * @template M The model type extending Model.
      * @param {Constructor<M> | M} m - The model instance or constructor.
      * @returns {string} The `createdBy` property key.
@@ -52,8 +67,8 @@ declare module "@decaf-ts/decoration" {
     /**
      * @description Resolves the `updatedBy` property of a model.
      * @summary Reads the `@updatedBy()` metadata for a model and returns the
-     * property that stores the updating identity. This moved from the `Model`
-     * augmentation to the `Metadata` augmentation.
+     * property that stores the updating identity. The `Metadata` augmentation is
+     * canonical; `Model.updatedBy` is a retained alias.
      * @template M The model type extending Model.
      * @param {Constructor<M> | M} m - The model instance or constructor.
      * @returns {string} The `updatedBy` property key.

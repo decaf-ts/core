@@ -6,7 +6,7 @@ import { Metadata } from "@decaf-ts/decoration";
 import { Model } from "@decaf-ts/decorator-validation";
 import { Injectables } from "@decaf-ts/injectable-decorators";
 import "@decaf-ts/db-decorators";
-import "../../src";
+import { task, TaskContext, TaskHandler } from "../../src";
 
 type TargetName = "Metadata" | "Model" | "Injectables";
 
@@ -21,6 +21,7 @@ function targetsByName(): Record<TargetName, Record<string, unknown>> {
 const REQUIRED_STATIC_OVERRIDES: Array<[TargetName, string]> = [
   ["Metadata", "tasks"],
   ["Metadata", "taskHandlerFor"],
+  ["Metadata", "taskFor"],
   ["Metadata", "validationExceptions"],
   ["Metadata", "migrationsFor"],
   ["Metadata", "migrations"],
@@ -57,10 +58,29 @@ const REQUIRED_STATIC_OVERRIDES: Array<[TargetName, string]> = [
   ["Injectables", "repositories"],
 ];
 
+@task("override-contracts-task-handler")
+class OverrideContractsTaskHandler extends TaskHandler<void, string> {
+  async run(_input: void, ctx: TaskContext): Promise<string> {
+    void _input;
+    void ctx;
+    return "ok";
+  }
+}
+
 describe("override contract runtime conformance", () => {
-  it("exposes Metadata.taskHandlerFor and not the removed Metadata.taskFor", () => {
+  it("exposes Metadata.taskHandlerFor and the restored Metadata.taskFor alias", () => {
     expect(typeof (Metadata as any).taskHandlerFor).toBe("function");
-    expect((Metadata as any).taskFor).toBeUndefined();
+    expect(typeof (Metadata as any).taskFor).toBe("function");
+    expect((Metadata as any).taskFor("override-contracts-task-handler")).toBe(
+      OverrideContractsTaskHandler
+    );
+    expect((Metadata as any).taskFor("override-contracts-task-handler")).toBe(
+      (Metadata as any).taskHandlerFor("override-contracts-task-handler")
+    );
+    expect(
+      (Metadata as any).taskFor("unregistered-override-contracts-task")
+    ).toBeUndefined();
+    expect((Metadata as any).taskFor("toString")).toBeUndefined();
   });
 
   it.each(REQUIRED_STATIC_OVERRIDES)(
@@ -119,47 +139,5 @@ describe("override contract runtime conformance", () => {
     }
 
     expect(drift).toEqual([]);
-  });
-
-  it("has no standalone taskFor token in any owned source tree", () => {
-    const root = path.resolve(__dirname, "../../..");
-    const scanDirs = [
-      "core/src",
-      "db-decorators/src",
-      "for-fabric/src",
-      "for-http/src",
-      "for-nest/src",
-      "for-express/src",
-    ];
-    const token = /\btaskFor\b/;
-    const hits: string[] = [];
-
-    const walk = (dir: string): string[] => {
-      const entries = fs.readdirSync(dir, { withFileTypes: true });
-      return entries.flatMap((entry) => {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) return walk(full);
-        if (entry.isFile()) return [full];
-        return [];
-      });
-    };
-
-    for (const relativeDir of scanDirs) {
-      const absoluteDir = path.join(root, relativeDir);
-      if (!fs.existsSync(absoluteDir)) continue;
-      for (const file of walk(absoluteDir)) {
-        const content = fs.readFileSync(file, "utf8");
-        if (content.includes("\0")) continue;
-        content.split(/\r?\n/).forEach((line, index) => {
-          if (token.test(line)) {
-            hits.push(
-              `${path.relative(root, file)}:${index + 1}: ${line.trim()}`
-            );
-          }
-        });
-      }
-    }
-
-    expect(hits).toEqual([]);
   });
 });

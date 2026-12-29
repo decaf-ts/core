@@ -15,6 +15,9 @@ import { Metadata, prop } from "@decaf-ts/decoration";
 import {
   InternalError,
   persistentVersion,
+  task,
+  TaskContext,
+  TaskHandler,
   version,
 } from "../../src";
 
@@ -130,10 +133,33 @@ class DbFirstPlainModel extends Model {
   }
 }
 
+@task("db-first-override-contract-task-handler")
+class DbFirstOverrideContractTaskHandler extends TaskHandler<void, string> {
+  async run(_input: void, ctx: TaskContext): Promise<string> {
+    void _input;
+    void ctx;
+    return "ok";
+  }
+}
+
 describe("override contract matrix (db-decorators then core)", () => {
-  it("has Metadata.taskHandlerFor and no Metadata.taskFor", () => {
+  it("exposes Metadata.taskHandlerFor and the restored Metadata.taskFor alias", () => {
     expect(typeof (Metadata as any).taskHandlerFor).toBe("function");
-    expect((Metadata as any).taskFor).toBeUndefined();
+    expect(typeof (Metadata as any).taskFor).toBe("function");
+    expect(
+      (Metadata as any).taskFor("db-first-override-contract-task-handler")
+    ).toBe(DbFirstOverrideContractTaskHandler);
+    expect(
+      (Metadata as any).taskFor("db-first-override-contract-task-handler")
+    ).toBe(
+      (Metadata as any).taskHandlerFor(
+        "db-first-override-contract-task-handler"
+      )
+    );
+    expect(
+      (Metadata as any).taskFor("unregistered-db-first-override-task")
+    ).toBeUndefined();
+    expect((Metadata as any).taskFor("toString")).toBeUndefined();
   });
 
   it("resolves normal and persistent version decorators after core loads", () => {

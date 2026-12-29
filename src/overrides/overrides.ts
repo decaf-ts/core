@@ -61,6 +61,23 @@ import { type Migration } from "../migrations/types";
 }.bind(Metadata);
 
 /**
+ * @description Resolves a registered task handler constructor by task type.
+ * @summary Retained master-compatible alias of `Metadata.taskHandlerFor`;
+ * delegates to `Metadata.taskHandlerFor` and therefore applies the same
+ * own-property lookup over the task-handler metadata registry populated by
+ * `@task(...)`.
+ * @param {string} type - The task type key provided to `@task(...)`.
+ * @returns {Constructor<TaskHandler<any, any>> | undefined} The registered task handler constructor, or `undefined` when `type` is not an own property of the task-handler metadata registry.
+ * @function taskFor
+ * @memberOf module:core
+ */
+(Metadata as any).taskFor = function taskFor(
+  type: string
+): Constructor<TaskHandler<any, any>> | undefined {
+  return (Metadata as any).taskHandlerFor(type);
+}.bind(Metadata);
+
+/**
  * @description Resolves the properties excluded from validation for an operation
  * @summary Collects the `@noValidateOn*()` property names whose metadata includes
  * `op`, and for create/update operations also includes nested relation paths
@@ -263,8 +280,8 @@ import { type Migration } from "../migrations/types";
 /**
  * @description Resolves the `createdBy` property of a model.
  * @summary Reads the `@createdBy()` metadata for a model and returns the
- * property that stores the creating identity. This runtime function remains on
- * `Metadata`; its ambient declaration moved from `Model` to `Metadata`.
+ * property that stores the creating identity. This runtime function lives on
+ * `Metadata`; `Model.createdBy` is a retained alias.
  * @template M The model type extending Model.
  * @param {M | Constructor<M>} model - The model instance or constructor.
  * @returns {string} The `createdBy` property key.
@@ -289,8 +306,8 @@ import { type Migration } from "../migrations/types";
 /**
  * @description Resolves the `updatedBy` property of a model.
  * @summary Reads the `@updatedBy()` metadata for a model and returns the
- * property that stores the updating identity. This runtime function remains on
- * `Metadata`; its ambient declaration moved from `Model` to `Metadata`.
+ * property that stores the updating identity. This runtime function lives on
+ * `Metadata`; `Model.updatedBy` is a retained alias.
  * @template M The model type extending Model.
  * @param {M | Constructor<M>} model - The model instance or constructor.
  * @returns {string} The `updatedBy` property key.
@@ -311,6 +328,90 @@ import { type Migration } from "../migrations/types";
     );
   return meta;
 }.bind(Metadata);
+
+/**
+ * @description Resolves the `createdBy` property of a model.
+ * @summary Retained `Model`-level alias that delegates to
+ * `Metadata.createdBy`, reading the `@createdBy()` metadata for a model and
+ * returning the property that stores the creating identity.
+ * @template M The model type extending Model.
+ * @param {M | Constructor<M>} model - The model instance or constructor.
+ * @returns {string} The `createdBy` property key.
+ * @throws {InternalError} If the model has no `@createdBy()` metadata.
+ * @function createdBy
+ * @memberOf module:core
+ */
+(Model as any).createdBy = function createdBy<M extends Model>(
+  model: M | Constructor<M>
+): keyof M {
+  return (Metadata as any).createdBy(model);
+}.bind(Model);
+
+/**
+ * @description Resolves the `updatedBy` property of a model.
+ * @summary Retained `Model`-level alias that delegates to
+ * `Metadata.updatedBy`, reading the `@updatedBy()` metadata for a model and
+ * returning the property that stores the updating identity.
+ * @template M The model type extending Model.
+ * @param {M | Constructor<M>} model - The model instance or constructor.
+ * @returns {string} The `updatedBy` property key.
+ * @throws {InternalError} If the model has no `@updatedBy()` metadata.
+ * @function updatedBy
+ * @memberOf module:core
+ */
+(Model as any).updatedBy = function updatedBy<M extends Model>(
+  model: M | Constructor<M>
+): keyof M {
+  return (Metadata as any).updatedBy(model);
+}.bind(Model);
+
+/**
+ * @description Resolves the properties excluded from validation for an operation.
+ * @summary Resolves the model constructor from an instance or constructor and
+ * delegates to `Metadata.validationExceptions`, collecting the
+ * `@noValidateOn*()` property names for `op` and, for create/update operations,
+ * nested relation paths. The returned array is deduplicated.
+ * @template M The model type extending Model.
+ * @param {Constructor<M> | M} model - The model instance or constructor.
+ * @param {OperationKeys | string} op - The persistence operation being validated.
+ * @returns {string[]} Property names excluded from validation for `op`.
+ * @function nonValidatableFor
+ * @memberOf module:core
+ */
+(Model as any).nonValidatableFor = function nonValidatableFor<
+  M extends Model<boolean>,
+>(model: Constructor<M> | M, op: OperationKeys | string): string[] {
+  const ctor = (
+    typeof model === "function" ? model : (model as any).constructor
+  ) as Constructor<M>;
+  return (Metadata as any).validationExceptions(ctor, op);
+}.bind(Model);
+
+/**
+ * @description Validates a model instance for a persistence operation.
+ * @summary Resolves whether the model is async (`isAsync()`), collects the
+ * properties excluded by `Model.nonValidatableFor(model, op)`, and runs
+ * `Model.hasErrors` on the instance with those properties ignored. A
+ * constructor input returns `undefined` without validating.
+ * @template M The model type extending Model.
+ * @param {Constructor<M> | M} model - The model instance or constructor.
+ * @param {OperationKeys | OperationKeys.CREATE | string} op - The persistence operation being validated.
+ * @returns {ModelErrorDefinition | undefined | Promise<ModelErrorDefinition | undefined>} The validation errors, a promise resolving to them for async models, or `undefined` for a constructor input.
+ * @function validateOn
+ * @memberOf module:core
+ */
+(Model as any).validateOn = function validateOn<M extends Model<boolean>>(
+  model: Constructor<M> | M,
+  op: OperationKeys | OperationKeys.CREATE | string
+) {
+  if (typeof model === "function") return undefined;
+  const async =
+    typeof (model as any).isAsync === "function"
+      ? (model as any).isAsync()
+      : false;
+  const propsToIgnore = (Model as any).nonValidatableFor(model, op);
+  return (Model as any).hasErrors(model, async, ...propsToIgnore);
+}.bind(Model);
 
 /**
  * @description Resolves the table name configured for a model

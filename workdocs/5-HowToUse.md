@@ -468,8 +468,8 @@ class MyTaskHandler extends TaskHandler<{ value: number }, number> {
 
 `@task("classification")` registers the handler constructor in the task-handler
 metadata registry. Resolve it with `Metadata.taskHandlerFor("classification")`.
-The former `Metadata.taskFor(...)` alias has been removed; replace any call to
-`Metadata.taskFor(type)` with `Metadata.taskHandlerFor(type)`.
+`Metadata.taskFor(type)` is retained as a master-compatible alias of
+`Metadata.taskHandlerFor(type)`.
 
 ### Using the Task Engine
 

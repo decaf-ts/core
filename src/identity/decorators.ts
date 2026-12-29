@@ -1,3 +1,4 @@
+import "../overrides";
 import { Model, required } from "@decaf-ts/decorator-validation";
 import {
   DefaultSequenceOptions,
@@ -25,17 +26,32 @@ import {
 import { Repository } from "../repository/Repository";
 import { ContextOf } from "../persistence/types";
 import { index } from "../model/indexing";
-import { autoInstallCore } from "../internal/auto-install";
-import { sequenceName, tableName } from "../model/introspection";
 const defaultPkPriority = 60; // Default priority for primary key to run latter than other properties
 
+type SequenceNameFn = (model: any, ...args: string[]) => string;
+
+/**
+ * @description Additional options accepted by the sequence identity decorator.
+ * @summary Additional options accepted by the sequence identity decorator.
+ */
 export type SequenceDecoratorParams = {
   /** when true, handler also runs on update (generates the next value) */
   update?: boolean;
 };
 
+function isSequenceNameFn(fn: unknown): fn is SequenceNameFn {
+  return typeof fn === "function";
+}
+
 function resolveSequenceName(model: any, suffix: string) {
-  return sequenceName(model, suffix);
+  if (isSequenceNameFn(Model.sequenceName)) {
+    return Model.sequenceName(model, suffix);
+  }
+  const tableName = isSequenceNameFn(Model.tableName)
+    ? Model.tableName(model)
+    : (model?.name ?? "");
+  const anchor = suffix || "pk";
+  return [tableName, anchor].filter(Boolean).join("_");
 }
 
 function ensureSequenceOptions(
@@ -149,7 +165,7 @@ export async function pkOnCreate<
     Reflect.set(target, propertyKey, value);
   };
 
-  if (!data.name) data.name = sequenceName(model, "pk");
+  if (!data.name) data.name = Model.sequenceName(model, "pk");
   let sequence: Sequence;
   try {
     sequence = await this.adapter.Sequence(data, this._overrides);
@@ -163,6 +179,17 @@ export async function pkOnCreate<
   setPrimaryKeyValue(model, key as string, next);
 }
 
+/**
+ * @description Assigns sequence values to a property when a record is created or updated.
+ * @summary Assigns sequence values to a property when a record is created or updated.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @param {any} oldModel - The oldModel input.
+ * @returns {any} The resulting value.
+ */
 export async function sequenceOnCreateUpdate<
   M extends Model,
   R extends Repository<M, any>,
@@ -184,7 +211,7 @@ export async function sequenceOnCreateUpdate<
         `Cannot generate sequence without an id for ${model.constructor.name}`
       );
     }
-    data.name = sequenceName(model, String(id), String(key));
+    data.name = Model.sequenceName(model, String(id), String(key));
   }
 
   let sequence: Sequence;
@@ -220,8 +247,14 @@ export async function sequenceOnCreateUpdate<
   Reflect.set(model, key as string, next as any);
 }
 
+/**
+ * @description Applies primary key metadata and identity behavior to a model property.
+ * @summary Applies primary key metadata and identity behavior to a model property.
+ * @param {any} options - The options input.
+ * @param {any} groupsort - The groupsort input.
+ * @returns {any} The resulting value.
+ */
 export function pkDec(options: SequenceOptions, groupsort?: GroupSort) {
-  autoInstallCore();
   return function pkDec(obj: any, attr: any) {
     prop()(obj, attr);
     ensureSequenceOptions(obj, attr, options);
@@ -241,12 +274,19 @@ export function pkDec(options: SequenceOptions, groupsort?: GroupSort) {
   };
 }
 
+/**
+ * @description Applies sequence metadata and value generation behavior to a model property.
+ * @summary Applies sequence metadata and value generation behavior to a model property.
+ * @param {any} options - The options input.
+ * @param {any} params - The params input.
+ * @param {any} groupsort - The groupsort input.
+ * @returns {any} The resulting value.
+ */
 export function sequenceDec(
   options: SequenceOptions,
   params: SequenceDecoratorParams = {},
   groupsort?: GroupSort
 ) {
-  autoInstallCore();
   return function sequenceDec(obj: any, attr: any) {
     prop()(obj, attr);
     ensureSequenceOptions(obj, attr, options);
@@ -308,6 +348,13 @@ export function pk(
     .apply();
 }
 
+/**
+ * @description Declares a model property as a generated sequence identifier.
+ * @summary Declares a model property as a generated sequence identifier.
+ * @param {any} opts - The opts input.
+ * @param {any} updateOrParams - The updateOrParams input.
+ * @returns {any} The resulting value.
+ */
 export function sequence(
   opts?: Partial<Omit<SequenceOptions, "cycle" | "startWith" | "incrementBy">>,
   updateOrParams?: SequenceDecoratorParams | boolean

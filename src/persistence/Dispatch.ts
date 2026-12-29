@@ -3,8 +3,7 @@ import {
   InternalError,
   OperationKeys,
 } from "@decaf-ts/db-decorators";
-import { ModelConstructor } from "@decaf-ts/decorator-validation";
-import { tableName as getTableName } from "../model/introspection";
+import { Model, ModelConstructor } from "@decaf-ts/decorator-validation";
 import { Observer } from "../interfaces";
 import { Adapter } from "./Adapter";
 import { UnsupportedError } from "./errors";
@@ -475,7 +474,7 @@ export class Dispatch<A extends Adapter<any, any, any, any>>
     if (!model)
       throw new InternalError(`Model must be provided for observer update`);
     const table =
-      model && typeof model === "string" ? model : getTableName(model);
+      model && typeof model === "string" ? model : Model.tableName(model);
 
     if (!this.adapter) {
       const log = this.log.for(this.updateObservers);
@@ -501,3 +500,4 @@ export class Dispatch<A extends Adapter<any, any, any, any>>
   }
 }
 
+if (Adapter) Adapter["_baseDispatch"] = Dispatch;

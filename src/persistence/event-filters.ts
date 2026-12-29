@@ -6,7 +6,6 @@ import {
 } from "@decaf-ts/db-decorators";
 import { AllOperationKeys, EventIds, ObserverFilter } from "./types";
 import { Model, ModelConstructor } from "@decaf-ts/decorator-validation";
-import { tableName as getTableName } from "../model/introspection";
 import {
   ContextualArgs,
   ContextualLoggedClass,
@@ -32,16 +31,22 @@ export function eventTargetMatchesModel(
   target: Constructor | string,
   model: Constructor
 ): boolean {
-  const tableName = getTableName(model);
+  const tableName = Model.tableName(model);
   if (typeof target === "string") {
     if (target === tableName) return true;
     const registered = Model.get(target) as Constructor | undefined;
-    return !!registered && getTableName(registered) === tableName;
+    return !!registered && Model.tableName(registered) === tableName;
   }
-  if (getTableName(target) === tableName) return true;
+  if (Model.tableName(target) === tableName) return true;
   return Metadata.constr(target) === Metadata.constr(model);
 }
 
+/**
+ * @description Event filter that matches only create operations.
+ * @summary Event filter that matches only create operations.
+ * @param {any} clazz - The clazz input.
+ * @returns {any} The resulting value.
+ */
 export function onlyOnCreate(clazz: ModelConstructor<any>) {
   return onlyOnFilter(clazz, [
     OperationKeys.CREATE,
@@ -49,6 +54,12 @@ export function onlyOnCreate(clazz: ModelConstructor<any>) {
   ]);
 }
 
+/**
+ * @description Event filter that matches only update operations.
+ * @summary Event filter that matches only update operations.
+ * @param {any} clazz - The clazz input.
+ * @returns {any} The resulting value.
+ */
 export function onlyOnUpdate(clazz: ModelConstructor<any>) {
   return onlyOnFilter(clazz, [
     OperationKeys.UPDATE,
@@ -56,6 +67,12 @@ export function onlyOnUpdate(clazz: ModelConstructor<any>) {
   ]);
 }
 
+/**
+ * @description Event filter that matches only delete operations.
+ * @summary Event filter that matches only delete operations.
+ * @param {any} clazz - The clazz input.
+ * @returns {any} The resulting value.
+ */
 export function onlyOnDelete(clazz: ModelConstructor<any>) {
   return onlyOnFilter(clazz, [
     OperationKeys.DELETE,
@@ -63,18 +80,43 @@ export function onlyOnDelete(clazz: ModelConstructor<any>) {
   ]);
 }
 
+/**
+ * @description Event filter that matches only transactional operations.
+ * @summary Event filter that matches only transactional operations.
+ * @param {any} clazz - The clazz input.
+ * @returns {any} The resulting value.
+ */
 export function onlyOnTransactional(clazz: ModelConstructor<any>) {
   return onlyOnFilter(clazz, TransactionOperationKeys);
 }
 
+/**
+ * @description Event filter that matches only single-record operations.
+ * @summary Event filter that matches only single-record operations.
+ * @param {any} clazz - The clazz input.
+ * @returns {any} The resulting value.
+ */
 export function onlyOnSingle(clazz: ModelConstructor<any>) {
   return onlyOnFilter(clazz, Object.values(OperationKeys));
 }
 
+/**
+ * @description Event filter that matches only bulk operations.
+ * @summary Event filter that matches only bulk operations.
+ * @param {any} clazz - The clazz input.
+ * @returns {any} The resulting value.
+ */
 export function onlyOnBulk(clazz: ModelConstructor<any>) {
   return onlyOnFilter(clazz, Object.values(BulkCrudOperationKeys));
 }
 
+/**
+ * @description Event filter that matches only filter-based operations.
+ * @summary Event filter that matches only filter-based operations.
+ * @param {any} clazz - The clazz input.
+ * @param {any} ops - The ops input.
+ * @returns {any} The resulting value.
+ */
 export function onlyOnFilter(
   clazz: ModelConstructor<any>,
   ops: AllOperationKeys[]
@@ -96,7 +138,7 @@ export function onlyOnFilter(
     const target =
       typeof table === "string"
         ? table
-        : getTableName(table) || `${table}`;
+        : Model.tableName(table) || `${table}`;
     log.silly(
       `filtering ${event} event for${table ? ` ${target}` : ``} ${id}`
     );
@@ -107,8 +149,16 @@ export function onlyOnFilter(
   };
 }
 
+/**
+ * @description Union of filter identifiers supported by persistence event filtering.
+ * @summary Union of filter identifiers supported by persistence event filtering.
+ */
 export type AvailableFilters = typeof DefaultRepositoryFilters;
 
+/**
+ * @description Default map of repository event filters.
+ * @summary Default map of repository event filters.
+ */
 export const DefaultRepositoryFilters = {
   onlyOnCreate,
   onlyOnUpdate,
@@ -118,6 +168,12 @@ export const DefaultRepositoryFilters = {
   onlyOnBulk,
 };
 
+/**
+ * @description Returns the active repository filters merged with their defaults.
+ * @summary Returns the active repository filters merged with their defaults.
+ * @param {any} repo - The repo input.
+ * @returns {any} The resulting value.
+ */
 export function getFilters<M extends Model>(
   repo: Repo<M>
 ): Record<keyof typeof DefaultRepositoryFilters, ObserverFilter> {

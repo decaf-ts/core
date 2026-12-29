@@ -6,21 +6,6 @@
 export * from "./BaseModel";
 export * from "./construction";
 export * from "./decorators";
-export {
-  columnName,
-  createdBy as createdByProperty,
-  defaultQueryAttributes,
-  fromTable,
-  generatedBySequence,
-  indexes,
-  metadataRelations,
-  nestedRelations,
-  relations,
-  sequenceFor,
-  sequenceName,
-  tableName,
-  updatedBy as updatedByProperty,
-} from "./introspection";
 export * from "./indexing";
 export * from "./SequenceModel";
 export * from "./types";

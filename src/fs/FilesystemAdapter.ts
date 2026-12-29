@@ -4,11 +4,6 @@ import path from "node:path";
 import { Constructor, Decoration, propMetadata } from "@decaf-ts/decoration";
 import { Model } from "@decaf-ts/decorator-validation";
 import {
-  columnName as getColumnName,
-  indexes as getIndexes,
-  tableName as getTableName,
-} from "../model/introspection";
-import {
   ConflictError,
   NotFoundError,
   onCreate,
@@ -53,6 +48,10 @@ type StoredRecord = {
   record: Record<string, any>;
 };
 
+/**
+ * @description Persistence adapter that stores and retrieves model records on the local filesystem.
+ * @summary Persistence adapter that stores and retrieves model records on the local filesystem.
+ */
 export class FilesystemAdapter extends RamAdapter {
   private readonly rootDir: string;
   private readonly dbPath: string;
@@ -481,11 +480,11 @@ export class FilesystemAdapter extends RamAdapter {
   ): IndexDescriptor[] {
     const cached = this.indexDescriptorCache.get(clazz as Constructor<Model>);
     if (cached) return cached;
-    const indexes = getIndexes(clazz) || {};
-    const tableName = getTableName(clazz);
+    const indexes = Model.indexes(clazz) || {};
+    const tableName = Model.tableName(clazz);
     const descriptors: IndexDescriptor[] = [];
     Object.entries(indexes).forEach(([property, metadata]) => {
-      // getIndexes() keys the property's own index as `index` and each
+      // Model.indexes() keys the property's own index as `index` and each
       // composite variant as `index_<compositions>`
       const variants = Object.entries(metadata || {}).filter(
         ([key]) =>
@@ -576,7 +575,7 @@ export class FilesystemAdapter extends RamAdapter {
     property: string
   ): string {
     try {
-      return getColumnName(clazz, property as keyof M);
+      return Model.columnName(clazz, property as keyof M);
     } catch {
       return property;
     }
@@ -608,7 +607,7 @@ export class FilesystemAdapter extends RamAdapter {
     ...args: ContextualArgs<RamContext>
   ): Promise<Record<string, any>> {
     await this.ensureReady();
-    const tableName = getTableName(clazz);
+    const tableName = Model.tableName(clazz);
     const record = await super.create(clazz, id, model, ...args);
     await this.writeRecord(tableName, id, record);
     await this.syncIndexesForWrite(clazz, tableName, id, record);
@@ -683,7 +682,7 @@ export class FilesystemAdapter extends RamAdapter {
   ): Promise<Record<string, any>> {
     await this.ensureReady();
     const { log, ctx } = this.logCtx(args, this.update);
-    const tableName = getTableName(clazz);
+    const tableName = Model.tableName(clazz);
     const guard = (ctx as any)?.getOrUndefined?.(
       CONDITIONAL_UPDATE_GUARD
     ) as ConditionalUpdateGuard | undefined;
@@ -741,7 +740,7 @@ export class FilesystemAdapter extends RamAdapter {
     ...args: ContextualArgs<RamContext>
   ): Promise<Record<string, any>> {
     await this.ensureReady();
-    const tableName = getTableName(clazz);
+    const tableName = Model.tableName(clazz);
     const record = await super.delete(clazz, id, ...args);
     await this.removeRecord(tableName, id);
     await this.removeIndexesForRecord(clazz, tableName, id, record);
@@ -777,3 +776,5 @@ export class FilesystemAdapter extends RamAdapter {
   }
 }
 
+FilesystemAdapter.decoration();
+Adapter.setCurrent("fs");

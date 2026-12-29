@@ -1,8 +1,11 @@
 /**
- * @description Exports for the overrides module.
- * @summary This file exports all the necessary components for the overrides functionality, including Metadata, injectables, Model, and overrides.
- * @module core/overrides
+ * @description Barrel for the core static override modules.
+ * @summary Re-exports the import-time static overrides and `Metadata`
+ * registrations for `Metadata`, injectables, `Model`, and `ModelBuilder`, and
+ * applies them when imported. No separate setup step is required.
  */
+import "./overrides";
+
 export * from "./Metadata";
 export * from "./injectables";
 export * from "./Model";

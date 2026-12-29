@@ -21,7 +21,6 @@ import { Constructor } from "@decaf-ts/decoration";
 import { DefaultContextFlags, PersistenceKeys } from "../persistence/constants";
 import { injectableServiceKey } from "../utils/utils";
 import { Injectables } from "@decaf-ts/injectable-decorators";
-import { services as getServices } from "../persistence/introspection";
 import { UUID } from "../persistence/generators";
 import type { Model } from "@decaf-ts/decorator-validation";
 import type { Observer } from "../interfaces/Observer";
@@ -41,6 +40,10 @@ export type ServiceBootFilter<S extends Service = Service> = (
   key: string
 ) => boolean | Promise<boolean>;
 
+/**
+ * @description Base service providing context-aware lifecycle management and shared application behavior.
+ * @summary Base service providing context-aware lifecycle management and shared application behavior.
+ */
 export abstract class Service<
   C extends Context<ContextFlags<any>> = Context<ContextFlags<any>>,
 >
@@ -386,7 +389,7 @@ export abstract class Service<
     args = [...args, ctx];
 
     const { log, ctxArgs } = Service.prototype.logCtx(args, this.boot);
-    const services = getServices();
+    const services = Injectables.services();
     if (!services || !Object.keys(services).length)
       throw new InternalError(`No services registered for shutdown`);
     for (const [key, service] of Object.entries(services)) {
@@ -458,7 +461,7 @@ export abstract class Service<
     args = [...args, ctx];
 
     const { log, ctxArgs } = Service.prototype.logCtx(args, this.shutdown);
-    const services = getServices();
+    const services = Injectables.services();
     if (!services || !Object.keys(services).length)
       throw new InternalError(`No services registered for shutdown`);
     for (const [key, service] of Object.entries(services).reverse()) {
@@ -514,6 +517,10 @@ export abstract class Service<
   }
 }
 
+/**
+ * @description Base service whose lifecycle is tied to a managed client connection.
+ * @summary Base service whose lifecycle is tied to a managed client connection.
+ */
 export abstract class ClientBasedService<
   CLIENT,
   CONF,

@@ -1,7 +1,6 @@
 import { Observer } from "../interfaces/Observer";
 import { TaskEventModel } from "./models/TaskEventModel";
-import { ModelConstructor } from "@decaf-ts/decorator-validation";
-import { tableName as getTableName } from "../model/introspection";
+import { Model, ModelConstructor } from "@decaf-ts/decorator-validation";
 import { Logger } from "@decaf-ts/logging";
 import { TaskEventType, TaskStatus } from "./constants";
 import {
@@ -25,6 +24,10 @@ import {
   TaskRetryError,
 } from "./TaskErrors";
 
+/**
+ * @description Tracks task execution state and progress across the task lifecycle.
+ * @summary Tracks task execution state and progress across the task lifecycle.
+ */
 export class TaskTracker<O = any>
   implements Observer<[TaskEventModel, Context]>
 {
@@ -50,7 +53,7 @@ export class TaskTracker<O = any>
         return (
           (id as string).startsWith(this.task.id) &&
           (table === TaskEventModel ||
-            table === getTableName(TaskEventModel))
+            table === Model.tableName(TaskEventModel))
         );
       }
     );

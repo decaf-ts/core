@@ -8,29 +8,73 @@ import {
 import { Migration, MigrationRule } from "./types";
 import { PersistenceKeys } from "../persistence/constants";
 import { MigrationService } from "./MigrationService";
-import { autoInstallCore } from "../internal/auto-install";
 
+/**
+ * @description Declares a model migration using the provided reference and options.
+ * @summary Declares a model migration using the provided reference and options.
+ * @param {any} reference - The reference input.
+ * @returns {any} The resulting value.
+ */
 export function migration(reference: string): (target: object) => any;
+/**
+ * @description Declares a model migration with an explicit precedence and optional rules.
+ * @summary Declares a model migration with an explicit precedence and optional rules.
+ * @param {any} reference - The reference input.
+ * @param {any} precedence - The precedence input.
+ * @returns {any} The resulting value.
+ */
 export function migration(
   reference: string,
   precedence: Constructor<Migration<any, any>> | null
 ): (target: object) => any;
+/**
+ * @description Declares a model migration using ordering, flavour, or rule options.
+ * @summary Declares a model migration using ordering, flavour, or rule options.
+ * @param {any} reference - The reference input.
+ * @param {any} flavour - The flavour input.
+ * @param {any} rules - The rules input.
+ * @returns {any} The resulting value.
+ */
 export function migration(
   reference: string,
   flavour: string,
   rules?: MigrationRule[]
 ): (target: object) => any;
+/**
+ * @description Declares a model migration with precedence and flavour configuration.
+ * @summary Declares a model migration with precedence and flavour configuration.
+ * @param {any} reference - The reference input.
+ * @param {any} precedence - The precedence input.
+ * @param {any} flavour - The flavour input.
+ * @returns {any} The resulting value.
+ */
 export function migration(
   reference: string,
   precedence: Constructor<Migration<any, any>>,
   flavour: string
 ): (target: object) => any;
+/**
+ * @description Declares a model migration with precedence, flavour, and rules.
+ * @summary Declares a model migration with precedence, flavour, and rules.
+ * @param {any} reference - The reference input.
+ * @param {any} precedence - The precedence input.
+ * @param {any} flavour - The flavour input.
+ * @param {any} rules - The rules input.
+ * @returns {any} The resulting value.
+ */
 export function migration(
   reference: string,
   precedence?: Constructor<Migration<any, any>> | string | null,
   flavour?: string | MigrationRule[],
   rules?: MigrationRule[]
 ): (target: object) => any;
+/**
+ * @description Declares a model migration with optional precedence configuration.
+ * @summary Declares a model migration with optional precedence configuration.
+ * @param {any} reference - The reference input.
+ * @param {any} opts - The opts input.
+ * @returns {any} The resulting value.
+ */
 export function migration(
   reference: string,
   opts?: {
@@ -39,6 +83,15 @@ export function migration(
     rules?: MigrationRule[];
   }
 ): (target: object) => any;
+/**
+ * @description Declares a model migration using a reference and option object.
+ * @summary Declares a model migration using a reference and option object.
+ * @param {any} reference - The reference input.
+ * @param {any} precedence - The precedence input.
+ * @param {any} flavour - The flavour input.
+ * @param {any} rules - The rules input.
+ * @returns {any} The resulting value.
+ */
 export function migration(
   reference: string,
   precedence?:
@@ -53,7 +106,6 @@ export function migration(
   flavour?: string | MigrationRule[],
   rules?: MigrationRule[]
 ): (target: object) => any {
-  autoInstallCore();
   function innerMigration(
     precedence?:
       | Constructor<Migration<any, any>>

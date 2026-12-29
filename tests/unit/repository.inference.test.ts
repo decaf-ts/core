@@ -1,16 +1,11 @@
 import { it } from "@decaf-ts/for-testing";
-import { installCore, Repository, uninstallCore } from "../../src";
-import { RamAdapter } from "../../src/ram";
+import { Repository } from "../../src";
+import { RamAdapter } from "../../src/ram/RamAdapter";
 import { TestModel } from "./TestModel";
 
 describe("repository inference", () => {
   beforeAll(() => {
-    installCore();
     new RamAdapter();
-  });
-
-  afterAll(() => {
-    uninstallCore();
   });
 
   it("properly infers the repo type", async () => {

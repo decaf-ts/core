@@ -1,7 +1,11 @@
 import { ITaskHandler } from "./types";
 import { InternalError } from "@decaf-ts/db-decorators";
-import { tasks as getTasks } from "../persistence/introspection";
+import { Metadata } from "@decaf-ts/decoration";
 
+/**
+ * @description Registry that maps task names to their execution handlers.
+ * @summary Registry that maps task names to their execution handlers.
+ */
 export class TaskHandlerRegistry {
   private readonly handlers = new Map<string, ITaskHandler>();
 
@@ -10,7 +14,7 @@ export class TaskHandlerRegistry {
   }
 
   protected initialize() {
-    const preRegisteredHandlers = getTasks();
+    const preRegisteredHandlers = Metadata.tasks();
     if (preRegisteredHandlers) {
       Object.entries(preRegisteredHandlers).forEach(([key, handler]) => {
         let h: ITaskHandler;

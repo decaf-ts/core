@@ -4,12 +4,6 @@ import { BaseModel } from "./BaseModel";
 import { table } from "./decorators";
 import { pk } from "../identity/decorators";
 import { index } from "./indexing";
-import {
-  suppressCoreAutoInstall,
-  resumeCoreAutoInstall,
-} from "../internal/auto-install";
-
-suppressCoreAutoInstall();
 /**
  * @description RAM sequence model for auto-incrementing values
  * @summary A model class that represents a sequence in the RAM adapter. It stores the current value
@@ -49,5 +43,3 @@ export class SequenceModel extends BaseModel {
     super(seq);
   }
 }
-
-resumeCoreAutoInstall();

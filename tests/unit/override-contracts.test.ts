@@ -6,7 +6,7 @@ import { Metadata } from "@decaf-ts/decoration";
 import { Model } from "@decaf-ts/decorator-validation";
 import { Injectables } from "@decaf-ts/injectable-decorators";
 import "@decaf-ts/db-decorators";
-import { installCore } from "../../src";
+import "../../src";
 
 type TargetName = "Metadata" | "Model" | "Injectables";
 
@@ -58,10 +58,6 @@ const REQUIRED_STATIC_OVERRIDES: Array<[TargetName, string]> = [
 ];
 
 describe("override contract runtime conformance", () => {
-  beforeAll(() => {
-    installCore();
-  });
-
   it("exposes Metadata.taskHandlerFor and not the removed Metadata.taskFor", () => {
     expect(typeof (Metadata as any).taskHandlerFor).toBe("function");
     expect((Metadata as any).taskFor).toBeUndefined();

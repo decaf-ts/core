@@ -22,12 +22,6 @@ import { AdapterFlags, ContextOf } from "../persistence/types";
 import { Context } from "../persistence/Context";
 import { Sequence } from "../persistence/Sequence";
 import { pk } from "../identity/decorators";
-import {
-  relations,
-  sequenceFor,
-  sequenceName,
-  tableName,
-} from "./introspection";
 
 /**
  * @description Creates or updates a model instance
@@ -94,21 +88,21 @@ export async function createOrUpdate<M extends Model, F extends AdapterFlags>(
   let result: M;
 
   if (typeof model[Model.pk(repository.class)] === "undefined") {
-    log.info(`No pk found in ${tableName(repository.class)} - creating`);
+    log.info(`No pk found in ${Model.tableName(repository.class)} - creating`);
     result = await repository.create(model, context);
   } else {
     log.info(
-      `pk found in ${tableName(repository.class)} - attempting update`
+      `pk found in ${Model.tableName(repository.class)} - attempting update`
     );
     try {
       result = await repository.update(model, context);
-      log.info(`Updated ${tableName(repository.class)}`);
+      log.info(`Updated ${Model.tableName(repository.class)}`);
     } catch (e: any) {
       if (!(e instanceof NotFoundError)) {
         throw e;
       }
       log.info(
-        `update Failed - creating new ${tableName(repository.class)}`
+        `update Failed - creating new ${Model.tableName(repository.class)}`
       );
       result = await repository.create(model, context);
     }
@@ -156,21 +150,21 @@ export async function createOrUpdate<M extends Model, F extends AdapterFlags>(
 //   let result: M;
 //
 //   if (typeof model[Model.pk(repository.class)] === "undefined") {
-//     log.info(`No pk found in ${tableName(repository.class)} - creating`);
+//     log.info(`No pk found in ${Model.tableName(repository.class)} - creating`);
 //     result = await repository.create(model, context);
 //   } else {
 //     log.info(
-//       `pk found in ${tableName(repository.class)} - attempting update`
+//       `pk found in ${Model.tableName(repository.class)} - attempting update`
 //     );
 //     try {
 //       result = await repository.update(model, context);
-//       log.info(`Updated ${tableName(repository.class)}`);
+//       log.info(`Updated ${Model.tableName(repository.class)}`);
 //     } catch (e: any) {
 //       if (!(e instanceof NotFoundError)) {
 //         throw e;
 //       }
 //       log.info(
-//         `update Failed - creating new ${tableName(repository.class)}`
+//         `update Failed - creating new ${Model.tableName(repository.class)}`
 //       );
 //       result = await repository.create(model, context);
 //     }
@@ -1402,9 +1396,9 @@ async function getNextId<M extends Model, R extends Repo<M>>(
     return modelAId;
   }
 
-  const pkProps = sequenceFor(modelA.constructor as ModelConstructor<M>);
+  const pkProps = Model.sequenceFor(modelA.constructor as ModelConstructor<M>);
   if (!pkProps?.name) {
-    pkProps.name = sequenceName(modelA, "pk");
+    pkProps.name = Model.sequenceName(modelA, "pk");
   }
   let sequence: Sequence;
   try {
@@ -1507,9 +1501,9 @@ export function getAndConstructJunctionTable(
   metadata?: RelationsMetadata
 ): { fkA: string; fkB: string; JunctionModel: Constructor<Model<false>> } {
   // Get the name of the table and fks
-  const modelAName = tableName(modelA);
+  const modelAName = Model.tableName(modelA);
   let modelBName;
-  if (modelB instanceof Model) modelBName = tableName(modelB);
+  if (modelB instanceof Model) modelBName = Model.tableName(modelB);
   else if (
     Model.isModel(modelB as Record<string, any>) &&
     typeof modelB === "function"
@@ -1520,7 +1514,7 @@ export function getAndConstructJunctionTable(
       typeof metadata.class === "function" && !metadata.class.name
         ? (metadata.class as any)()
         : metadata.class;
-    modelBName = tableName(clazz);
+    modelBName = Model.tableName(clazz);
   }
   if (!modelAName || !modelBName)
     throw new InternalError("Missing tablenames to create junction table");
@@ -2409,6 +2403,14 @@ export async function populateAndEvictDeletedForPopulate<
   }
 }
 
+/**
+ * @description Resolves the metadata tag used to identify delete operations for a property key.
+ * @summary Resolves the metadata tag used to identify delete operations for a property key.
+ * @param {any} tableName - The tableName input.
+ * @param {any} fieldName - The fieldName input.
+ * @param {any} id - The id input.
+ * @returns {any} The resulting value.
+ */
 export function getTagForDeleteKey(
   tableName: string,
   fieldName: string,
@@ -2736,7 +2738,7 @@ export async function cascadeDelete<M extends Model, R extends Repo<M>>(
   }
 
   context.logger.debug(
-    `Deleted ${deleted.length} entries from table ${tableName(repo.class)} due to cascade rules with `
+    `Deleted ${deleted.length} entries from table ${Model.tableName(repo.class)} due to cascade rules with `
   );
   await evictModelsForPopulate(context, model, key as string, removedIds);
 }
@@ -2821,7 +2823,7 @@ export function repositoryFromTypeMetadata<M extends Model>(
     allowedTypes = (
       Array.isArray(customTypes) ? [...customTypes] : [customTypes]
     ).map((t) => (typeof t === "function" && !(t as any).name ? t() : t));
-  } else if (relations(constr).includes(propertyKey as string)) {
+  } else if (Model.relations(constr).includes(propertyKey as string)) {
     // oneToOne
     allowedTypes = Metadata.allowedTypes(constr, propertyKey as string);
   } else {

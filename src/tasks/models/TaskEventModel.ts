@@ -10,12 +10,6 @@ import {
 import { column, table } from "../../model/decorators";
 import { prop } from "@decaf-ts/decoration";
 import {
-  suppressCoreAutoInstall,
-  resumeCoreAutoInstall,
-} from "../../internal/auto-install";
-
-suppressCoreAutoInstall();
-import {
   composed,
   readonly,
   serialize,
@@ -26,6 +20,10 @@ import { uuid } from "../../persistence/decorators";
 import { index } from "../../model/index";
 import { OrderDirection } from "../../repository/index";
 
+/**
+ * @description Model representing a persisted task lifecycle event.
+ * @summary Model representing a persisted task lifecycle event.
+ */
 @table("task_event")
 @model()
 export class TaskEventModel extends Model {
@@ -76,5 +74,3 @@ export class TaskEventModel extends Model {
     }
   }
 }
-
-resumeCoreAutoInstall();

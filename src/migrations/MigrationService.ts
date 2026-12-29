@@ -22,7 +22,6 @@ import { TaskModel } from "../tasks/models/TaskModel";
 import { MigrationVersioning } from "./MigrationVersioning";
 import { StandardMigrationVersioning } from "./StandardMigrationVersioning";
 import { TaskStatus } from "../tasks/constants";
-import { migrations as getMigrations } from "../persistence/introspection";
 
 type ResolvedMigration = {
   migration: Migration<any, any>;
@@ -45,6 +44,10 @@ type QueuedMigrationTask<A extends Adapter<any, any, any, any>> = {
   setCurrentVersion?: MigrationConfig<boolean>["setCurrentVersion"];
 };
 
+/**
+ * @description Service that plans, executes, and tracks database migrations.
+ * @summary Service that plans, executes, and tracks database migrations.
+ */
 export class MigrationService<
     PERSIST extends boolean,
     A extends Adapter<any, any, any, any> = any,
@@ -367,7 +370,7 @@ export class MigrationService<
     targetFlavour?: string,
     includeGeneric = true
   ): ResolvedMigration[] {
-    const toBoot = getMigrations();
+    const toBoot = Metadata.migrations();
     const migrations: ResolvedMigration[] = [];
 
     for (const [reference, MigrationClass] of toBoot) {

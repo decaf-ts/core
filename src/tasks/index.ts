@@ -5,7 +5,6 @@
  */
 
 import "../overrides";
-import "../extensions";
 
 export * from "./models";
 export * from "./builder";

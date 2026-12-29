@@ -3,7 +3,6 @@ import { OrderDirection } from "../repository/constants";
 import { INDEX_SELF, PersistenceKeys } from "../persistence/constants";
 import { Decoration, propMetadata } from "@decaf-ts/decoration";
 import { Metadata } from "@decaf-ts/decoration";
-import { autoInstallCore } from "../internal/auto-install";
 
 /**
  * @description Creates an index on a model property for improved query performance
@@ -15,38 +14,99 @@ import { autoInstallCore } from "../internal/auto-install";
  * @category Property Decorators
  */
 export function index(): ReturnType<typeof propMetadata>;
+/**
+ * @description Declares an index on the model for the provided property configuration.
+ * @summary Declares an index on the model for the provided property configuration.
+ * @param {any} name - The name input.
+ * @returns {any} The resulting value.
+ */
 export function index(name: string): ReturnType<typeof propMetadata>;
+/**
+ * @description Declares an index on the model with the provided properties and options.
+ * @summary Declares an index on the model with the provided properties and options.
+ * @param {any} directions - The directions input.
+ * @returns {any} The resulting value.
+ */
 export function index(
   directions: OrderDirection[]
 ): ReturnType<typeof propMetadata>;
+/**
+ * @description Declares an index on the model using the provided index specification.
+ * @summary Declares an index on the model using the provided index specification.
+ * @param {any} directions - The directions input.
+ * @param {any} name - The name input.
+ * @returns {any} The resulting value.
+ */
 export function index(
   directions: OrderDirection[],
   name: string
 ): ReturnType<typeof propMetadata>;
+/**
+ * @description Declares an index on the model for the given properties and configuration.
+ * @summary Declares an index on the model for the given properties and configuration.
+ * @param {any} directions - The directions input.
+ * @param {any} compositions - The compositions input.
+ * @returns {any} The resulting value.
+ */
 export function index(
   directions: OrderDirection[],
   compositions: string[]
 ): ReturnType<typeof propMetadata>;
+/**
+ * @description Declares an index on the model with ordering and uniqueness options.
+ * @summary Declares an index on the model with ordering and uniqueness options.
+ * @param {any} directions - The directions input.
+ * @param {any} compositions - The compositions input.
+ * @returns {any} The resulting value.
+ */
 export function index(
   directions: readonly OrderDirection[],
   compositions: readonly string[]
 ): ReturnType<typeof propMetadata>;
+/**
+ * @description Declares an index on the model using the provided index metadata.
+ * @summary Declares an index on the model using the provided index metadata.
+ * @param {any} directions - The directions input.
+ * @param {any} compositions - The compositions input.
+ * @param {any} name - The name input.
+ * @returns {any} The resulting value.
+ */
 export function index(
   directions: readonly OrderDirection[],
   compositions: readonly string[],
   name: string
 ): ReturnType<typeof propMetadata>;
+/**
+ * @description Declares an index on the model from the given property list.
+ * @summary Declares an index on the model from the given property list.
+ * @param {any} compositions - The compositions input.
+ * @returns {any} The resulting value.
+ */
 export function index(compositions: string[]): ReturnType<typeof propMetadata>;
+/**
+ * @description Declares an index on the model using the provided specification object.
+ * @summary Declares an index on the model using the provided specification object.
+ * @param {any} compositions - The compositions input.
+ * @param {any} name - The name input.
+ * @returns {any} The resulting value.
+ */
 export function index(
   compositions: string[],
   name: string
 ): ReturnType<typeof propMetadata>;
+/**
+ * @description Declares an index on the model with the supplied configuration.
+ * @summary Declares an index on the model with the supplied configuration.
+ * @param {any} directions - The directions input.
+ * @param {any} compositions - The compositions input.
+ * @param {any} name - The name input.
+ * @returns {any} The resulting value.
+ */
 export function index(
   directions?: readonly OrderDirection[] | readonly string[] | string,
   compositions?: readonly string[] | string,
   name?: string
 ) {
-  autoInstallCore();
   function index(
     directions?: OrderDirection[] | string[] | string,
     compositions?: string[] | string,

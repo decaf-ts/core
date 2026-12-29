@@ -16,7 +16,6 @@ import { injectableServiceKey, isOperationBlocked } from "./utils";
 import { OperationKeys } from "@decaf-ts/db-decorators";
 import { ModelService } from "../services/ModelService";
 import { DecafRouteDecOptions, HttpVerbs } from "./types";
-import { autoInstallCore } from "../internal/auto-install";
 
 function OperationGuard(op: CrudOperations) {
   return function (target: any, _propertyKey?: any, descriptor?: any) {
@@ -35,9 +34,25 @@ function OperationGuard(op: CrudOperations) {
   };
 }
 
+/**
+ * @description HTTP route decorator that exposes a create operation.
+ * @summary HTTP route decorator that exposes a create operation.
+ */
 export const create = () => OperationGuard(OperationKeys.CREATE);
+/**
+ * @description HTTP route decorator that exposes a read operation.
+ * @summary HTTP route decorator that exposes a read operation.
+ */
 export const read = () => OperationGuard(OperationKeys.READ);
+/**
+ * @description HTTP route decorator that exposes an update operation.
+ * @summary HTTP route decorator that exposes an update operation.
+ */
 export const update = () => OperationGuard(OperationKeys.UPDATE);
+/**
+ * @description HTTP route decorator that exposes a delete operation.
+ * @summary HTTP route decorator that exposes a delete operation.
+ */
 export const del = () => OperationGuard(OperationKeys.DELETE);
 
 /**
@@ -64,7 +79,6 @@ export function service(
   key?: string | ModelConstructor<any>,
   options?: Partial<InjectOptions>
 ) {
-  autoInstallCore();
   return function service(target: any, prop?: any, descriptor?: any) {
     if (!descriptor && !prop) {
       // class
@@ -103,6 +117,12 @@ export function service(
   };
 }
 
+/**
+ * @description Decorator that protects a route with authentication and optional authorization checks.
+ * @summary Decorator that protects a route with authentication and optional authorization checks.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export function auth(model: string | Constructor) {
   const decorationKey = PersistenceKeys.AUTH;
 
@@ -138,6 +158,13 @@ export const roles = (roles: string[]) => {
   return metadata(PersistenceKeys.AUTH_ROLE, roles);
 };
 
+/**
+ * @description Decorator that registers a controller method as an HTTP route.
+ * @summary Decorator that registers a controller method as an HTTP route.
+ * @param {any} httpMethod - The httpMethod input.
+ * @param {any} path - The path input.
+ * @returns {any} The resulting value.
+ */
 export function route(httpMethod: HttpVerbs, path: string) {
   const key = PersistenceKeys.DECAF_ROUTE;
   function route() {

@@ -1,25 +1,13 @@
 import "reflect-metadata";
 import { it } from "@decaf-ts/for-testing";
-import { Metadata } from "@decaf-ts/decoration";
+import { DecoratorCategories, Metadata } from "@decaf-ts/decoration";
 import {
   Model,
   ModelBuilder,
   AttributeBuilder,
 } from "@decaf-ts/decorator-validation";
 import { OperationKeys } from "@decaf-ts/db-decorators";
-import {
-  installCore,
-  PersistenceKeys,
-  uninstallCore,
-} from "../../src";
-
-beforeAll(() => {
-  installCore();
-});
-
-afterAll(() => {
-  uninstallCore();
-});
+import { PersistenceKeys } from "../../src";
 
 const MODEL_BUILDER_METHODS = [
   "table",
@@ -65,21 +53,29 @@ function operationHandlerKeys(model: any, attr: string): string[] {
 }
 
 describe("core ModelBuilder runtime overrides", () => {
-  it.each(MODEL_BUILDER_METHODS)(
-    "installs ModelBuilder.prototype.%s as a runtime function",
-    (method) => {
-      expect(typeof (ModelBuilder.prototype as any)[method]).toBe("function");
+  it("registers every ModelBuilder helper in the Metadata MODEL_BUILDER category", () => {
+    const registered = Metadata.decorators(
+      DecoratorCategories.MODEL_BUILDER
+    ) as Record<string, unknown>;
+    const builder = ModelBuilder.builder() as any;
+    for (const method of MODEL_BUILDER_METHODS) {
+      expect(typeof registered[method]).toBe("function");
+      expect(typeof builder[method]).toBe("function");
+      expect((ModelBuilder.prototype as any)[method]).toBeUndefined();
     }
-  );
+  });
 
-  it.each(ATTRIBUTE_BUILDER_METHODS)(
-    "installs AttributeBuilder.prototype.%s as a runtime function",
-    (method) => {
-      expect(typeof (AttributeBuilder.prototype as any)[method]).toBe(
-        "function"
-      );
+  it("registers every AttributeBuilder helper in the Metadata ATTRIBUTE_BUILDER category", () => {
+    const registered = Metadata.decorators(
+      DecoratorCategories.ATTRIBUTE_BUILDER
+    ) as Record<string, unknown>;
+    const attribute = ModelBuilder.builder().string("probeAttr") as any;
+    for (const method of ATTRIBUTE_BUILDER_METHODS) {
+      expect(typeof registered[method]).toBe("function");
+      expect(typeof attribute[method]).toBe("function");
+      expect((AttributeBuilder.prototype as any)[method]).toBeUndefined();
     }
-  );
+  });
 });
 
 describe("core ModelBuilder runtime behavior", () => {

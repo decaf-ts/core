@@ -1,8 +1,17 @@
-import {
-  AttributeBuilder as AttributeBuilderImpl,
-  ModelBuilder as ModelBuilderImpl,
-} from "@decaf-ts/decorator-validation";
-import { defineExtension } from "@decaf-ts/decoration";
+/**
+ * @description Core `ModelBuilder` and `AttributeBuilder` helper registrations
+ * @summary Defines the persistence-aware builder convenience methods and
+ * registers them into the shared `Metadata` decorator categories at import
+ * time. Every `builderFunctions` helper is registered under
+ * `DecoratorCategories.MODEL_BUILDER`; every `attributeFunctions` helper is
+ * registered under `DecoratorCategories.ATTRIBUTE_BUILDER` so
+ * `@decaf-ts/decorator-validation` discovers them automatically. Importing
+ * `@decaf-ts/core` (or this module's side-effect entry in
+ * `package.json#sideEffects`) runs these registrations.
+ * @memberOf module:core
+ */
+import "@decaf-ts/decorator-validation";
+import { DecoratorCategories, Metadata } from "@decaf-ts/decoration";
 import {
   column,
   createdAt,
@@ -61,9 +70,11 @@ const applyAttributeDecorator = (
 };
 
 /**
- * @description Reference to the decorator-validation `ModelBuilder` prototype
- * @summary Used by this module to install core persistence decorators as
- * chainable `ModelBuilder` methods on every builder instance.
+ * @description Collection of core persistence decorators exposed as chainable `ModelBuilder` methods
+ * @summary Keys of this map are registered into the `Metadata`
+ * `DecoratorCategories.MODEL_BUILDER` category at import time so
+ * `@decaf-ts/decorator-validation` exposes them on every `ModelBuilder`
+ * instance.
  * @constant builderFunctions
  * @memberOf module:core
  */
@@ -340,9 +351,11 @@ builderFunctions.noValidateOnCreateUpdate = function (attr: any) {
 };
 
 /**
- * @description Reference to the decorator-validation `AttributeBuilder` prototype
- * @summary Used by this module to install core persistence decorators as
- * chainable `AttributeBuilder` methods on every attribute builder instance.
+ * @description Collection of core persistence decorators exposed as chainable `AttributeBuilder` methods
+ * @summary Keys of this map are registered into the `Metadata`
+ * `DecoratorCategories.ATTRIBUTE_BUILDER` category at import time so
+ * `@decaf-ts/decorator-validation` exposes them on every `AttributeBuilder`
+ * instance.
  * @constant attributeFunctions
  * @memberOf module:core
  */
@@ -492,32 +505,25 @@ attributeFunctions.noValidateOnCreateUpdate = function () {
 };
 
 /**
- * @description Installs the core ModelBuilder and AttributeBuilder convenience methods
- * @summary Applies every builder helper defined in this module through the decoration extension registry so they can be disposed and restored cleanly by the core explicit installer.
- * @param {string} owner - Extension owner identifier recorded on each installed builder method.
- * @returns {Array<function>} Disposer functions in installation order.
- * @function installCoreModelBuilderExtensions
+ * @description Registers the core ModelBuilder helpers for discovery at import time
+ * @summary Registers each `builderFunctions` entry under
+ * `DecoratorCategories.MODEL_BUILDER` in the shared `Metadata` registry. This
+ * import-time registration is the complete initialization path for these
+ * helpers; no separate setup step exists.
  * @memberOf module:core
  */
-export function installCoreModelBuilderExtensions(
-  owner = "@decaf-ts/core"
-): Array<() => void> {
-  const disposers: Array<() => void> = [];
-  for (const [key, fn] of Object.entries(builderFunctions)) {
-    disposers.push(
-      defineExtension(ModelBuilderImpl, "prototype", key, fn, {
-        owner,
-        onConflict: "override",
-      })
-    );
-  }
-  for (const [key, fn] of Object.entries(attributeFunctions)) {
-    disposers.push(
-      defineExtension(AttributeBuilderImpl, "prototype", key, fn, {
-        owner,
-        onConflict: "override",
-      })
-    );
-  }
-  return disposers;
+for (const [key, fn] of Object.entries(builderFunctions)) {
+  Metadata.registerDecorator(DecoratorCategories.MODEL_BUILDER, key, fn);
+}
+
+/**
+ * @description Registers the core AttributeBuilder helpers for discovery at import time
+ * @summary Registers each `attributeFunctions` entry under
+ * `DecoratorCategories.ATTRIBUTE_BUILDER` in the shared `Metadata` registry.
+ * This import-time registration is the complete initialization path for these
+ * helpers; no separate setup step exists.
+ * @memberOf module:core
+ */
+for (const [key, fn] of Object.entries(attributeFunctions)) {
+  Metadata.registerDecorator(DecoratorCategories.ATTRIBUTE_BUILDER, key, fn);
 }

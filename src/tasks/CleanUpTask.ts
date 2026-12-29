@@ -6,13 +6,11 @@ import { TaskModel } from "./models/TaskModel";
 import { task } from "./decorators";
 import { Condition } from "../query/Condition";
 import { TaskStatus } from "./constants";
-import {
-  suppressCoreAutoInstall,
-  resumeCoreAutoInstall,
-} from "../internal/auto-install";
 
-suppressCoreAutoInstall();
-
+/**
+ * @description Input options accepted by the task cleanup operation.
+ * @summary Input options accepted by the task cleanup operation.
+ */
 export type CleanUpTaskInput =
   | {
       successfulExpiry: Date;
@@ -21,6 +19,10 @@ export type CleanUpTaskInput =
     }
   | Condition<TaskModel>;
 
+/**
+ * @description Task that removes expired or completed task records.
+ * @summary Task that removes expired or completed task records.
+ */
 @task("cleanup-task")
 export class CleanUpTask extends TaskHandler<CleanUpTaskInput, TaskModel[]> {
   @repository(TaskModel)
@@ -88,5 +90,3 @@ export class CleanUpTask extends TaskHandler<CleanUpTaskInput, TaskModel[]> {
     }
   }
 }
-
-resumeCoreAutoInstall();

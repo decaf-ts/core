@@ -1,4 +1,4 @@
-import { installCore, uninstallCore } from "../../src/index";
+import "../../src/index";
 import "../../src/overrides/index";
 import { RamAdapter } from "../../src/ram";
 import { Repository } from "../../src/repository";
@@ -6,21 +6,13 @@ import { TaskModel } from "../../src/tasks/models/TaskModel";
 import { TaskBuilder } from "../../src/tasks/builder";
 import { TaskStatus } from "../../src/tasks/constants";
 import { Condition } from "../../src/query/Condition";
-import { tableName } from "../../src/model/introspection";
+import { Model } from "@decaf-ts/decorator-validation";
 
 /**
  * Writes clear a property with an explicit `null` (stored as NULL); reads
  * expose a cleared property as `undefined`, like one never set.
  */
 describe("cleared (null) properties", () => {
-  beforeAll(() => {
-    installCore();
-  });
-
-  afterAll(() => {
-    uninstallCore();
-  });
-
   it("are stored as null and read back as undefined", async () => {
     const adapter = new RamAdapter();
     const repo = Repository.forModel(TaskModel, adapter.alias);
@@ -45,7 +37,7 @@ describe("cleared (null) properties", () => {
     expect(updated.leaseExpiry).toBeUndefined();
 
     // The stored record holds the clear (not the old value).
-    const table = (adapter as any).client.get(tableName(TaskModel));
+    const table = (adapter as any).client.get(Model.tableName(TaskModel));
     const stored = table.get(created.id);
     expect(stored["leaseOwner"]).toBeNull();
 

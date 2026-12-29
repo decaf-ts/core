@@ -9,12 +9,6 @@ import {
   type,
 } from "@decaf-ts/decorator-validation";
 import { pk } from "../../identity/decorators";
-import {
-  suppressCoreAutoInstall,
-  resumeCoreAutoInstall,
-} from "../../internal/auto-install";
-
-suppressCoreAutoInstall();
 import { TaskStatus, TaskType } from "../constants";
 import { TaskErrorModel } from "./TaskErrorModel";
 import { TaskBackoffModel } from "./TaskBackoffModel";
@@ -36,6 +30,10 @@ import { uuid } from "../../persistence/index";
 import { index } from "../../model/index";
 import { OrderDirection } from "../../repository/index";
 
+/**
+ * @description Model representing a persisted task and its execution state.
+ * @summary Model representing a persisted task and its execution state.
+ */
 @description("Holds the current step when applicable")
 @table("tasks")
 @model()
@@ -217,5 +215,3 @@ export class TaskModel<INPUT = any, OUTPUT = any> extends Model {
     super(arg);
   }
 }
-
-resumeCoreAutoInstall();

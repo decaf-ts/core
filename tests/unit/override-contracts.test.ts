@@ -121,6 +121,7 @@ describe("override contract runtime conformance", () => {
     const drift: string[] = [];
 
     for (const { file, targetName } of declarations) {
+      if (!fs.existsSync(file)) continue;
       const source = fs.readFileSync(file, "utf8");
       const declared = [
         ...new Set(

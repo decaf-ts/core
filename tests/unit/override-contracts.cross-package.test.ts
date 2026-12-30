@@ -266,7 +266,24 @@ function runOrder(order: string[]): HarnessResult {
   return JSON.parse(output) as HarnessResult;
 }
 
-describe("P0-2 static override contracts and import-order stability", () => {
+const HAS_LINKED_WORKSPACE =
+  fs.existsSync(HARNESS_PATH) &&
+  fs.existsSync(
+    path.join(
+      WORKSPACE_ROOT,
+      "core/node_modules/@decaf-ts/decorator-validation"
+    )
+  ) &&
+  fs.lstatSync(
+    path.join(
+      WORKSPACE_ROOT,
+      "core/node_modules/@decaf-ts/decorator-validation"
+    )
+  ).isSymbolicLink();
+
+(HAS_LINKED_WORKSPACE ? describe : describe.skip)(
+  "P0-2 static override contracts and import-order stability",
+  () => {
   it("derives declared override keys from every target package source augmentation", () => {
     expect(DECLARATIONS.length).toBeGreaterThan(60);
     for (const packageName of PACKAGES) {
@@ -333,4 +350,5 @@ describe("P0-2 static override contracts and import-order stability", () => {
       expect(result.signatures).toEqual(baseline.signatures);
     }
   });
-});
+  }
+);

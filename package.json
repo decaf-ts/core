@@ -155,8 +155,8 @@
   },
   "homepage": "https://github.com/decaf-ts/core#readme",
   "devDependencies": {
-    "@decaf-ts/for-testing": "^1.4.0",
-    "@decaf-ts/utils": "^2.3.0",
+    "@decaf-ts/for-testing": "^1.4.1-0",
+    "@decaf-ts/utils": "^2.3.1-0",
     "@eslint/js": "^10.0.1",
     "@types/jest": "^30.0.0",
     "@types/semver": "^7.8.0",
@@ -167,12 +167,12 @@
     "typescript-eslint": "^8.72.1"
   },
   "dependencies": {
-    "@decaf-ts/decoration": "^1.0.0",
-    "@decaf-ts/decorator-validation": "^1.26.1",
-    "@decaf-ts/db-decorators": "^1.0.0",
-    "@decaf-ts/injectable-decorators": "^1.23.0",
-    "@decaf-ts/transactional-decorators": "^1.0.0",
-    "@decaf-ts/logging": "^1.0.0"
+    "@decaf-ts/decoration": "^1.0.1-0",
+    "@decaf-ts/decorator-validation": "^1.26.3-0",
+    "@decaf-ts/db-decorators": "^1.0.3-0",
+    "@decaf-ts/injectable-decorators": "^1.23.1-0",
+    "@decaf-ts/transactional-decorators": "^1.0.1-0",
+    "@decaf-ts/logging": "^1.0.1-0"
   },
   "optionalDependencies": {
     "semver": "^7.8.6"

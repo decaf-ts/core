@@ -67,7 +67,7 @@ export class ReliabilityRetryHandler extends TaskHandler<void, number> {
 
 @task("reliability-final-failure")
 export class ReliabilityFinalFailureHandler extends TaskHandler<void, number> {
-  async run(_input: void, ctx: TaskContext): Promise<number> {
+  async run(): Promise<number> {
     this.log.info("before-final-failure");
     throw new Error("final-boom");
   }
@@ -125,7 +125,7 @@ export class ReliabilityConcurrentB extends TaskHandler<void, string> {
 
 @task("reliability-canfail")
 export class ReliabilityCanFail extends TaskHandler<void, string> {
-  async run(_input: void, ctx: TaskContext): Promise<string> {
+  async run(): Promise<string> {
     this.log.info("canfail-run-log");
     throw new Error("canfail-boom");
   }

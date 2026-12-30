@@ -1,8 +1,6 @@
 import { it } from "@decaf-ts/for-testing";
 import {
   LogLevel,
-  Logging,
-  LoggingConfig,
   LogMeta,
   Logger,
 } from "@decaf-ts/logging";

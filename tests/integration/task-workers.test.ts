@@ -16,7 +16,6 @@ import { TaskModel } from "../../src/tasks/models/TaskModel";
 import { uses } from "@decaf-ts/decoration";
 uses("fs")(TaskModel);
 import { TaskStatus, TaskEventType } from "../../src/tasks/constants";
-import { TaskEventModel } from "../../src/tasks/models/TaskEventModel";
 import { dateFromFormat } from "@decaf-ts/decorator-validation";
 import { createTempFs, TempFsHandle } from "../unit/fs/tempFs";
 
